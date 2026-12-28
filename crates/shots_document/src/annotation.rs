@@ -378,7 +378,13 @@ impl Annotation {
             | Shape::Spotlight { area }
             | Shape::Redaction { area, .. } => *area = handle.resize(*area, to, is_constrained),
             Shape::Pen { points } | Shape::Highlighter { points } => {
-                let target = handle.resize(bounds, to, is_constrained);
+                // The area contains the stroke, which keeps its width.
+                let stroke = points
+                    .iter()
+                    .map(|point| point.x - bounds.left())
+                    .fold(f32::INFINITY, f32::min);
+                let target = handle.resize(bounds, to, is_constrained).expanded(-stroke);
+                let bounds = bounds.expanded(-stroke);
                 let share = |value: f32, start: f32, length: f32| {
                     if length > 0. {
                         (value - start) / length
@@ -410,10 +416,10 @@ impl Annotation {
         changed
     }
 
-    /// Returns whether all numbers are finite. A damaged file can contain other
+    /// Returns whether all numbers are usable. A damaged file can contain other
     /// numbers.
-    pub fn is_finite(&self) -> bool {
-        self.style.width.is_finite()
+    pub fn is_usable(&self) -> bool {
+        (MIN_WIDTH..=MAX_WIDTH).contains(&self.style.width)
             && match &self.shape {
                 Shape::Arrow { start, end, bend } => {
                     start.is_finite() && end.is_finite() && bend.is_finite()
@@ -597,7 +603,23 @@ mod tests {
             false,
             rect(0., 5., 10., 0.),
         );
-        assert!(resized.is_finite());
+        assert!(resized.is_usable());
+    }
+
+    #[test]
+    fn the_opposite_corner_of_a_thick_line_does_not_move() {
+        let marker = annotation(Shape::Highlighter {
+            points: vec![point(0., 0.), point(200., 50.)],
+        });
+        let stroke = 16.;
+        let resized = marker.with_handle_at(
+            Handle::BottomRight,
+            point(400. + stroke, 100. + stroke),
+            false,
+            rect(0., 0., 200., 50.).expanded(stroke),
+        );
+        let points = vec![point(0., 0.), point(400., 100.)];
+        assert_eq!(resized.shape, Shape::Highlighter { points });
     }
 
     #[test]
@@ -625,9 +647,12 @@ mod tests {
 
     #[test]
     fn detects_numbers_that_are_not_finite() {
-        assert!(arrow(0.).is_finite());
-        assert!(!arrow(f32::NAN).is_finite());
+        assert!(arrow(0.).is_usable());
+        assert!(!arrow(f32::NAN).is_usable());
         let area = rect(0., 0., f32::INFINITY, 1.);
-        assert!(!annotation(Shape::Ellipse { area }).is_finite());
+        assert!(!annotation(Shape::Ellipse { area }).is_usable());
+        let mut flat = arrow(0.);
+        flat.style.width = 0.;
+        assert!(!flat.is_usable());
     }
 }

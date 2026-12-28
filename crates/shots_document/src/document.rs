@@ -168,11 +168,14 @@ impl Document {
         }
     }
 
-    fn push_undo(&mut self, before: State) {
-        if before != self.state {
+    /// Adds a step unless nothing changed. Returns whether there is a new step.
+    fn push_undo(&mut self, before: State) -> bool {
+        let is_changed = before != self.state;
+        if is_changed {
             self.undo.push(before);
             self.redo.clear();
         }
+        is_changed
     }
 
     /// Starts a transaction. All changes until [`commit`](Self::commit) become
@@ -183,11 +186,11 @@ impl Document {
         }
     }
 
-    /// Ends a transaction.
-    pub fn commit(&mut self) {
-        if let Some(before) = self.checkpoint.take() {
-            self.push_undo(before);
-        }
+    /// Ends a transaction. Returns whether it became a step of the history.
+    pub fn commit(&mut self) -> bool {
+        self.checkpoint
+            .take()
+            .is_some_and(|before| self.push_undo(before))
     }
 
     /// Ends a transaction and restores the state from its start.
@@ -372,6 +375,19 @@ impl State {
             .collect()
     }
 
+    /// Returns the areas that an opaque rectangle hides.
+    pub fn covers(&self) -> impl Iterator<Item = Rect> {
+        self.annotations
+            .iter()
+            .filter_map(|annotation| match annotation.shape {
+                Shape::Redaction {
+                    area,
+                    method: Method::Cover,
+                } => Some(area),
+                _ => None,
+            })
+    }
+
     /// Returns the visible part of the image without the original pixels in the
     /// redactions.
     ///
@@ -443,10 +459,18 @@ impl Redactions {
     fn covers(&mut self, state: &State, image: &dyn Pixels) -> Vec<(Rect, Arc<Bitmap>)> {
         let mut entries = HashMap::new();
         let mut covers = Vec::new();
-        for annotation in &state.annotations {
-            let Shape::Redaction { area, method } = annotation.shape else {
-                continue;
-            };
+        let mut redactions: Vec<_> = state
+            .annotations
+            .iter()
+            .filter_map(|annotation| match annotation.shape {
+                Shape::Redaction { area, method } => Some((annotation, area, method)),
+                _ => None,
+            })
+            .collect();
+        // Each method starts from the original pixels. A pixelated area must not
+        // bring back what a cover below it hides.
+        redactions.sort_by_key(|(.., method)| method.protection());
+        for (annotation, area, method) in redactions {
             let key = Key {
                 area: outward(area).intersection(image.area()),
                 method,
@@ -703,6 +727,30 @@ mod tests {
             assert_eq!(hidden, 51 * 41);
             // An average can be equal to one of its pixels by accident.
             assert!(same * 50 < hidden, "{method:?}: {same} original pixels");
+        }
+    }
+
+    #[test]
+    fn a_later_redaction_does_not_reveal_a_covered_area() {
+        let image = unique_pixels(200, 100);
+        let area = rect(0., 0., 60., 60.);
+        for method in [Method::Pixelate, Method::Blur] {
+            let mut document = document();
+            let cover = Method::Cover;
+            document.add(
+                Shape::Redaction {
+                    area,
+                    method: cover,
+                },
+                STYLE,
+            );
+            document.add(Shape::Redaction { area, method }, STYLE);
+            let result = document.state().redacted(&image, &mut Redactions::new());
+            assert_eq!(
+                result.pixel(30, 30),
+                Some(STYLE.color.to_bgra()),
+                "{method:?}"
+            );
         }
     }
 

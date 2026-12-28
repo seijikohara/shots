@@ -4,6 +4,8 @@
 //! blurred text can be readable for an attacker who knows the font. Only
 //! [`Method::Cover`] removes all information.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -18,29 +20,40 @@ const BLUR_PASSES: usize = 3;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Method {
     /// Replaces the image with large squares.
-    #[default]
     Pixelate,
     /// Makes the image unsharp.
     Blur,
-    /// Paints an opaque rectangle.
+    /// Paints an opaque rectangle. This is the default, because it is the only
+    /// method that is safe for text.
+    #[default]
     Cover,
 }
 
 impl Method {
     /// All methods in the order of the controls.
-    pub const ALL: [Self; 3] = [Self::Pixelate, Self::Blur, Self::Cover];
+    pub const ALL: [Self; 3] = [Self::Cover, Self::Pixelate, Self::Blur];
+
+    /// Returns a larger value for a method that hides more. Where redactions
+    /// overlap, the one that hides more is visible.
+    pub(crate) const fn protection(self) -> u8 {
+        match self {
+            Self::Blur => 0,
+            Self::Pixelate => 1,
+            Self::Cover => 2,
+        }
+    }
 }
 
 /// Returns the part of the image in `area` as squares with the given number of
 /// pixels on each side.
+///
+/// The last square of a row or a column contains the remaining pixels. A smaller
+/// square could show an original pixel.
 pub fn pixelate(image: &dyn Pixels, area: Rect, block: usize) -> Bitmap {
     let mut part = image.cropped(area);
     let (width, height) = (part.width(), part.height());
-    let block = block.max(1);
-    for top in (0..height).step_by(block) {
-        for left in (0..width).step_by(block) {
-            let rows = top..(top + block).min(height);
-            let columns = left..(left + block).min(width);
+    for rows in blocks(height, block) {
+        for columns in blocks(width, block) {
             let row_range = |row: usize| {
                 let start = row * width;
                 (start + columns.start) * BYTES_PER_PIXEL..(start + columns.end) * BYTES_PER_PIXEL
@@ -52,7 +65,7 @@ pub fn pixelate(image: &dyn Pixels, area: Rect, block: usize) -> Bitmap {
                 }
             }
             let average = average(sums, (rows.len() * columns.len()) as u64);
-            for row in rows {
+            for row in rows.clone() {
                 for pixel in part.bytes_mut()[row_range(row)].as_chunks_mut().0 {
                     *pixel = average;
                 }
@@ -60,6 +73,20 @@ pub fn pixelate(image: &dyn Pixels, area: Rect, block: usize) -> Bitmap {
         }
     }
     part
+}
+
+/// Divides `length` pixels into ranges with at least `block` pixels.
+fn blocks(length: usize, block: usize) -> impl Iterator<Item = Range<usize>> + Clone {
+    let block = block.max(1);
+    let count = (length / block).max(1);
+    (0..count).map(move |index| {
+        let end = if index + 1 == count {
+            length
+        } else {
+            (index + 1) * block
+        };
+        index * block..end
+    })
 }
 
 /// Adds a pixel to the sums. A transparent pixel does not change the color.
@@ -85,6 +112,9 @@ pub fn blur(image: &dyn Pixels, area: Rect, radius: usize) -> Bitmap {
         return part;
     }
     let (width, height) = (part.width(), part.height());
+    // A larger radius does not change the result noticeably, but it needs more
+    // time.
+    let radius = radius.min(width.max(height));
     // Colors with a premultiplied alpha value do not leak out of transparent
     // pixels.
     for pixel in part.bytes_mut().as_chunks_mut::<BYTES_PER_PIXEL>().0 {
@@ -164,10 +194,29 @@ mod tests {
     }
 
     #[test]
-    fn the_last_squares_can_be_smaller() {
-        let image = Bitmap::filled(10, 10, [10, 20, 30, 255]);
-        let result = pixelate(&image, rect(0., 0., 10., 10.), 7);
-        assert!(result.bytes().chunks(4).all(|p| p == [10, 20, 30, 255]));
+    fn the_last_squares_contain_the_remaining_pixels() {
+        let ranges: Vec<_> = blocks(17, 8).collect();
+        assert_eq!(ranges, [0..8, 8..17]);
+        assert!(blocks(5, 8).eq(std::iter::once(0..5)));
+
+        let image = stripes(17, 17);
+        let result = pixelate(&image, rect(0., 0., 17., 17.), 8);
+        for (x, y) in [(16, 16), (16, 0), (0, 16)] {
+            assert_ne!(result.pixel(x, y), image.pixel(x, y), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn accepts_an_empty_area() {
+        let image = stripes(4, 3);
+        assert!(pixelate(&image, rect(9., 9., 4., 3.), 8).is_empty());
+    }
+
+    #[test]
+    fn the_time_of_a_blur_has_a_limit() {
+        let image = stripes(40, 30);
+        let area = rect(0., 0., 40., 30.);
+        assert_eq!(blur(&image, area, usize::MAX), blur(&image, area, 40));
     }
 
     #[test]

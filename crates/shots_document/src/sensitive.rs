@@ -6,10 +6,16 @@
 use std::ops::Range;
 
 /// The words before a secret, in lower case.
-const LABELS: [&str; 9] = [
+const LABELS: [&str; 15] = [
     "password",
     "passwd",
     "passphrase",
+    "passcode",
+    "pwd",
+    "パスワード",
+    "暗証番号",
+    "パスコード",
+    "シークレット",
     "secret",
     "token",
     "api key",
@@ -48,8 +54,10 @@ const MIN_RANDOM_LENGTH: usize = 24;
 
 /// The number of digits of a payment card.
 const CARD_DIGITS: std::ops::RangeInclusive<usize> = 13..=19;
-/// The number of digits of a telephone number.
-const PHONE_DIGITS: std::ops::RangeInclusive<usize> = 10..=15;
+/// The number of digits of a telephone number with the code of the country.
+const INTERNATIONAL_DIGITS: std::ops::RangeInclusive<usize> = 10..=15;
+/// The number of digits of a telephone number without the code of the country.
+const NATIONAL_DIGITS: std::ops::RangeInclusive<usize> = 10..=11;
 
 /// The type of private information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,7 +82,7 @@ pub fn find_sensitive(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
         let content = &text[word.clone()];
         let kind = if is_email(content) {
             SensitiveKind::Email
-        } else if is_ip_address(content) {
+        } else if content.parse::<std::net::Ipv4Addr>().is_ok() {
             SensitiveKind::IpAddress
         } else if is_key(content) {
             SensitiveKind::Secret
@@ -83,8 +91,9 @@ pub fn find_sensitive(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
         };
         found.push((word, kind));
     }
-    found.extend(labeled_secret(text).map(|range| (range, SensitiveKind::Secret)));
-    found.extend(digit_groups(text));
+    let secrets = labeled_secrets(text).into_iter();
+    found.extend(secrets.map(|range| (range, SensitiveKind::Secret)));
+    found.extend(numbers(text));
 
     found.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let mut end = 0;
@@ -98,24 +107,25 @@ pub fn find_sensitive(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
     found
 }
 
-/// Returns the parts between spaces, quotation marks, and brackets.
+/// Returns the parts between spaces, punctuation marks, and the separators of a
+/// URL.
 fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
     const SEPARATORS: &[char] = &[
-        '"', '\'', '`', '<', '>', '(', ')', '[', ']', '{', '}', ',', ';', '=', '|',
+        '"', '\'', '`', '<', '>', '(', ')', '[', ']', '{', '}', ',', ';', ':', '=', '|', '/', '&',
+        '?', '#', '、', '。', '：', '；', '，', '「', '」', '『', '』', '（', '）', '【', '】',
     ];
     text.split(|character: char| character.is_whitespace() || SEPARATORS.contains(&character))
         .map(|word| {
             // `word` is a part of `text`, so the difference is its position.
             let start = word.as_ptr().addr() - text.as_ptr().addr();
             // A sentence can end after the word.
-            let word = word.trim_end_matches(['.', ':', '!', '?']);
+            let word = word.trim_end_matches(['.', '!']);
             start..start + word.len()
         })
         .filter(|range| !range.is_empty())
 }
 
 fn is_email(word: &str) -> bool {
-    let word = word.strip_prefix("mailto:").unwrap_or(word);
     let Some((name, domain)) = word.split_once('@') else {
         return false;
     };
@@ -139,16 +149,10 @@ fn is_email(word: &str) -> bool {
             .is_some_and(|last| last.len() >= 2 && last.chars().all(char::is_alphabetic))
 }
 
-fn is_ip_address(word: &str) -> bool {
-    // The address can have a port or the size of a network.
-    let address = word.split([':', '/']).next().unwrap_or(word);
-    address.parse::<std::net::Ipv4Addr>().is_ok()
-}
-
 fn is_key(word: &str) -> bool {
     let is_key_text = word
         .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"_-+/.~".contains(&byte));
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_-+.~".contains(&byte));
     if !is_key_text {
         return false;
     }
@@ -156,37 +160,51 @@ fn is_key(word: &str) -> bool {
     if is_known && word.len() >= MIN_KNOWN_KEY_LENGTH {
         return true;
     }
-    // Paths, versions, and names with dots are not random.
+    // Versions and names with dots are not random.
     let has = |test: fn(&u8) -> bool| word.as_bytes().iter().any(test);
     word.len() >= MIN_RANDOM_LENGTH
-        && !word.contains(['/', '.'])
+        && !word.contains('.')
         && has(u8::is_ascii_uppercase)
         && has(u8::is_ascii_lowercase)
         && word.bytes().filter(u8::is_ascii_digit).count() >= 3
 }
 
-/// Returns the value after a label such as `password:`.
-fn labeled_secret(text: &str) -> Option<Range<usize>> {
+/// Returns the values after labels such as `password:`.
+fn labeled_secrets(text: &str) -> Vec<Range<usize>> {
     // The conversion must not change the positions of the bytes.
     let lower = text.to_ascii_lowercase();
-    let label_end = LABELS
+    let mut found = Vec::new();
+    let mut position = 0;
+    while let Some(label_end) = LABELS
         .iter()
-        .filter_map(|label| Some(lower.find(label)? + label.len()))
-        .min()?;
-    let rest = &text[label_end..];
-    let (separator, _) = rest
-        .char_indices()
-        .find(|(_, character)| matches!(character, ':' | '=' | '：'))?;
-    // Other words between the label and the separator make a sentence.
-    if rest[..separator]
-        .chars()
-        .filter(|c| c.is_whitespace())
-        .count()
-        > 1
+        .filter_map(|label| Some(position + lower[position..].find(label)? + label.len()))
+        .min()
     {
+        position = label_end;
+        if let Some(value) = value_after(text, label_end) {
+            position = value.end;
+            found.push(value);
+        }
+    }
+    found
+}
+
+/// Returns the value after a label that ends at `label_end`.
+fn value_after(text: &str, label_end: usize) -> Option<Range<usize>> {
+    const SEPARATORS: [char; 3] = [':', '=', '：'];
+    let rest = &text[label_end..];
+    let separator = rest.find(SEPARATORS)?;
+    // Other words between the label and the separator make a sentence.
+    let spaces = rest[..separator].chars().filter(|c| c.is_whitespace());
+    if spaces.count() > 1 {
         return None;
     }
-    let value = rest[separator..].trim_start_matches([':', '=', '：', ' ', '"', '\'']);
+    let is_before_value = |character: char| {
+        SEPARATORS.contains(&character)
+            || character.is_whitespace()
+            || matches!(character, '"' | '\'')
+    };
+    let value = rest[separator..].trim_start_matches(is_before_value);
     let start = text.len() - value.len();
     let length = value
         .find(|character: char| character.is_whitespace() || character == '"')
@@ -195,62 +213,140 @@ fn labeled_secret(text: &str) -> Option<Range<usize>> {
 }
 
 /// Returns the numbers of payment cards and telephones.
-fn digit_groups(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
+fn numbers(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
     let mut found = Vec::new();
-    let is_part = |character: char| character.is_ascii_digit() || "+-() ".contains(character);
-    let mut rest = 0;
-    while let Some(offset) = text[rest..].find(is_part) {
-        let start = rest + offset;
-        let length = text[start..]
-            .find(|character| !is_part(character))
-            .unwrap_or(text.len() - start);
-        rest = start + length;
-        // A number inside a word is an identifier.
-        let is_inside_word = text[..start].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-            || text[rest..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
-        let group = &text[start..rest];
-        let trimmed = group.trim_matches([' ', '-', ')']).trim_end_matches('(');
-        if is_inside_word && trimmed.len() == group.len() {
-            continue;
-        }
-        let trimmed_start = start + (group.len() - group.trim_start_matches([' ', '-', ')']).len());
-        if let Some(kind) = classify_digits(trimmed) {
-            found.push((trimmed_start..trimmed_start + trimmed.len(), kind));
+    for groups in digit_runs(text) {
+        let mut first = 0;
+        while first < groups.len() {
+            let candidate = (first..groups.len()).rev().find_map(|last| {
+                let kind = classify(text, &groups[first..=last])?;
+                Some((last, kind))
+            });
+            let Some((last, kind)) = candidate else {
+                first += 1;
+                continue;
+            };
+            let start = groups[first].start - prefix(text, &groups[first]).len();
+            found.push((start..groups[last].end, kind));
+            first = last + 1;
         }
     }
     found
 }
 
-fn classify_digits(text: &str) -> Option<SensitiveKind> {
-    let digits: Vec<u8> = text
-        .bytes()
-        .filter(u8::is_ascii_digit)
-        .map(|digit| digit - b'0')
-        .collect();
-    if CARD_DIGITS.contains(&digits.len()) && !text.contains(['+', '(']) && has_valid_check(&digits)
-    {
+/// Returns the groups of digits. A run contains the groups between which there
+/// are only the separators of a number.
+fn digit_runs(text: &str) -> Vec<Vec<Range<usize>>> {
+    /// For example, the separator in `(020) 7946` has two characters.
+    const MAX_SEPARATOR: usize = 2;
+    let mut runs: Vec<Vec<Range<usize>>> = Vec::new();
+    let mut position = 0;
+    while let Some(offset) = text[position..].find(|c: char| c.is_ascii_digit()) {
+        let start = position + offset;
+        let end = text[start..]
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(text.len(), |length| start + length);
+        let separator = &text[position..start];
+        let continues = separator.len() <= MAX_SEPARATOR
+            && separator
+                .chars()
+                .all(|character| "-() ".contains(character));
+        match runs.last_mut() {
+            Some(run) if continues => run.push(start..end),
+            _ => runs.push(std::iter::once(start..end).collect()),
+        }
+        position = end;
+    }
+    runs
+}
+
+/// Returns the character before a number that is a part of it.
+fn prefix<'a>(text: &'a str, group: &Range<usize>) -> &'a str {
+    let before = &text[..group.start];
+    if before.ends_with(['+', '(']) {
+        &before[before.len() - 1..]
+    } else {
+        ""
+    }
+}
+
+/// Returns the type of a number that consists of `groups`.
+fn classify(text: &str, groups: &[Range<usize>]) -> Option<SensitiveKind> {
+    let (first, last) = (groups.first()?, groups.last()?);
+    let lengths: Vec<usize> = groups.iter().map(ExactSizeIterator::len).collect();
+    let count: usize = lengths.iter().sum();
+    let number = &text[first.start..last.end];
+    let prefix = prefix(text, first);
+
+    // A number inside a word is an identifier, unless it has the separators of a
+    // number. A label can precede the number without a space.
+    let is_letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let start = first.start - prefix.len();
+    let is_inside_word =
+        text[..start].ends_with(is_letter) || text[last.end..].starts_with(is_letter);
+    if is_inside_word && groups.len() < 3 {
+        return None;
+    }
+
+    let is_card = prefix.is_empty()
+        && CARD_DIGITS.contains(&count)
+        && (is_card_layout(&lengths) || is_whole_run(text, first, last))
+        && has_valid_check(number);
+    if is_card {
         return Some(SensitiveKind::CardNumber);
     }
-    let is_international = text.starts_with('+');
-    let has_groups = text.contains(['-', ' ', '(']);
-    let is_national = text.starts_with(['0', '(']) && has_groups;
-    (PHONE_DIGITS.contains(&digits.len()) && (is_international || is_national))
-        .then_some(SensitiveKind::PhoneNumber)
+    let is_phone = match prefix {
+        "+" => INTERNATIONAL_DIGITS.contains(&count),
+        "(" => NATIONAL_DIGITS.contains(&count),
+        _ if groups.len() == 1 => is_mobile_number(number),
+        _ if number.starts_with('0') => NATIONAL_DIGITS.contains(&count),
+        // The layout of North America. Other numbers with spaces are common.
+        _ => !number.contains(' ') && matches!(lengths.as_slice(), [3, 3, 4] | [1, 3, 3, 4]),
+    };
+    is_phone.then_some(SensitiveKind::PhoneNumber)
+}
+
+/// Returns whether payment cards show their number in groups with these lengths.
+fn is_card_layout(lengths: &[usize]) -> bool {
+    matches!(
+        lengths,
+        [_] | [4, 4, 4, 1..=4] | [4, 4, 4, 4, 1..=3] | [4, 6, 4 | 5]
+    )
+}
+
+/// Returns whether no other digits are next to the number. The recognition can
+/// miss the spaces between the groups.
+fn is_whole_run(text: &str, first: &Range<usize>, last: &Range<usize>) -> bool {
+    let is_separator = |character: char| "-() ".contains(character);
+    let is_digit = |character: char| character.is_ascii_digit();
+    !text[..first.start]
+        .trim_end_matches(is_separator)
+        .ends_with(is_digit)
+        && !text[last.end..]
+            .trim_start_matches(is_separator)
+            .starts_with(is_digit)
+}
+
+/// Returns whether a number without separators is a mobile number in Japan.
+/// Other numbers without separators look like identifiers.
+fn is_mobile_number(number: &str) -> bool {
+    const LENGTH: usize = 11;
+    const PREFIXES: [&str; 4] = ["050", "070", "080", "090"];
+    number.len() == LENGTH && PREFIXES.iter().any(|prefix| number.starts_with(prefix))
 }
 
 /// Checks the last digit of a payment card with the Luhn algorithm.
-fn has_valid_check(digits: &[u8]) -> bool {
+fn has_valid_check(number: &str) -> bool {
+    let digits = number.bytes().filter(u8::is_ascii_digit);
+    let digits: Vec<u32> = digits.map(|digit| u32::from(digit - b'0')).collect();
     let sum: u32 = digits
         .iter()
         .rev()
         .enumerate()
-        .map(|(index, &digit)| {
-            let digit = u32::from(digit);
-            match (index % 2, digit) {
-                (0, _) => digit,
-                (_, 5..) => 2 * digit - 9,
-                _ => 2 * digit,
-            }
+        .map(|(index, &digit)| match (index % 2, digit) {
+            (0, _) => digit,
+            (_, 5..) => 2 * digit - 9,
+            _ => 2 * digit,
         })
         .sum();
     sum.is_multiple_of(10) && digits.iter().any(|&digit| digit != 0)
@@ -281,6 +377,20 @@ mod tests {
             [("山田@example.com", SensitiveKind::Email)]
         );
         for text in [
+            "Email:jane@example.com",
+            "連絡先：jane@example.com",
+            "jane@example.com、",
+            "jane@example.com。",
+            "mailto:jane@example.com?subject=a",
+            "https://example.com/?email=jane@example.com&x=1",
+        ] {
+            assert_eq!(
+                found(text),
+                [("jane@example.com", SensitiveKind::Email)],
+                "{text}"
+            );
+        }
+        for text in [
             "@mention",
             "a@b",
             "user@localhost",
@@ -297,9 +407,12 @@ mod tests {
             found("ssh 192.168.10.4 and 10.0.0.1:8080"),
             [
                 ("192.168.10.4", SensitiveKind::IpAddress),
-                ("10.0.0.1:8080", SensitiveKind::IpAddress),
+                ("10.0.0.1", SensitiveKind::IpAddress),
             ]
         );
+        for text in ["IP:192.168.10.4", "http://192.168.10.4/", "192.168.10.4、"] {
+            assert_eq!(found(text), [("192.168.10.4", SensitiveKind::IpAddress)]);
+        }
         for text in ["Version 1.2.3", "1.2.3.4.5", "999.1.1.1"] {
             assert_eq!(found(text), [], "{text}");
         }
@@ -315,18 +428,52 @@ mod tests {
             found("5500-0000-0000-0004"),
             [("5500-0000-0000-0004", SensitiveKind::CardNumber)]
         );
+        for text in [
+            "4111 1111 1111 1111 12/28",
+            "4111 1111 1111 1111 123",
+            "1 4111 1111 1111 1111",
+            "カード番号4111 1111 1111 1111",
+        ] {
+            assert_eq!(
+                found(text),
+                [("4111 1111 1111 1111", SensitiveKind::CardNumber)],
+                "{text}"
+            );
+        }
+        // The recognition missed two spaces.
+        assert_eq!(
+            found("411111111111 1111"),
+            [("411111111111 1111", SensitiveKind::CardNumber)]
+        );
         assert_eq!(found("4111 1111 1111 1112"), []);
         assert_eq!(found("0000 0000 0000 0000"), []);
     }
 
     #[test]
     fn finds_telephone_numbers() {
-        for number in ["03-1234-5678", "+81 90 1234 5678", "(020) 7946 0958"] {
+        for number in [
+            "03-1234-5678",
+            "+81 90 1234 5678",
+            "(020) 7946 0958",
+            "(415) 555-2671",
+            "415-555-2671",
+            "1-415-555-2671",
+            "09012345678",
+        ] {
             let text = format!("Call {number} now");
             assert_eq!(found(&text), [(number, SensitiveKind::PhoneNumber)]);
         }
+        let kind = SensitiveKind::PhoneNumber;
+        assert_eq!(
+            found("03-1234-5678 03-8765-4321"),
+            [("03-1234-5678", kind), ("03-8765-4321", kind)]
+        );
+        for text in ["電話03-1234-5678", "TEL03-1234-5678"] {
+            assert_eq!(found(text), [("03-1234-5678", kind)], "{text}");
+        }
         for text in [
             "2026-12-28 10:30:15",
+            "150 200 1000",
             "1,234,567,890",
             "id_0123456789",
             "00:00:00",
@@ -344,8 +491,13 @@ mod tests {
             ("sk-", "proj-abcdef0123456789"),
         ] {
             let key = format!("{prefix}{rest}");
-            let text = format!("export KEY={key}");
-            assert_eq!(found(&text), [(key.as_str(), SensitiveKind::Secret)]);
+            for text in [
+                format!("export KEY={key}"),
+                format!("key:{key}"),
+                format!("https://example.com/?key={key}&x=1"),
+            ] {
+                assert_eq!(found(&text), [(key.as_str(), SensitiveKind::Secret)]);
+            }
         }
     }
 
@@ -376,6 +528,18 @@ mod tests {
             [("p@ss", SensitiveKind::Secret)]
         );
         assert_eq!(found("api key : abc"), [("abc", SensitiveKind::Secret)]);
+        for text in [
+            "The password is new. Password: hunter2",
+            "Token settings password: hunter2",
+            "パスワード：hunter2",
+            "pwd=hunter2",
+        ] {
+            assert_eq!(found(text), [("hunter2", SensitiveKind::Secret)], "{text}");
+        }
+        assert_eq!(
+            found("password: b token: c"),
+            [("b", SensitiveKind::Secret), ("c", SensitiveKind::Secret)]
+        );
         for text in [
             "Reset your password",
             "Password:",

@@ -59,7 +59,9 @@ impl Composer {
     }
 
     /// Returns the instructions for an exported image. The result contains no
-    /// original pixels of redacted parts and no pixels outside the crop.
+    /// original pixels of redacted parts, no pixels outside the crop, and no
+    /// annotations outside the canvas. A PDF document would contain them although
+    /// they are not visible.
     pub fn export(
         &mut self,
         state: &State,
@@ -67,6 +69,7 @@ impl Composer {
         shaper: &dyn TextShaper,
     ) -> Vec<Item> {
         let visible = state.visible_area(image.area().size);
+        let canvas = state.canvas(image.area().size);
         let redacted = state.redacted(image, &mut self.redactions);
         let (mut items, above) = self.surroundings(state, image, shaper);
         items.push(Item::Image {
@@ -74,6 +77,7 @@ impl Composer {
             area: visible,
         });
         items.extend(above);
+        items.retain(|item| item.bounds().is_some_and(|area| area.intersects(canvas)));
         items
     }
 
@@ -175,6 +179,15 @@ mod tests {
             STYLE,
         );
         document
+    }
+
+    #[test]
+    fn an_export_contains_no_annotations_outside_the_canvas() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut document = document();
+        document.set_crop(Some(rect(60., 60., 20., 20.)));
+        let items = Composer::new().export(document.state(), &image, &Boxes);
+        assert!(matches!(items.as_slice(), [Item::Image { .. }]));
     }
 
     #[test]

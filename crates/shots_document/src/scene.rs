@@ -449,18 +449,19 @@ fn star(at: impl Fn(f32, f32) -> Point) -> Path {
 }
 
 /// Returns the instruction that makes everything in `area` dark except the
-/// `spotlights`, or `None` if there are no spotlights.
+/// `spotlights`, or `None` if there are no spotlights in the area.
 pub fn dimming(area: Rect, spotlights: &[Rect]) -> Option<Item> {
     /// Text outside the spotlights stays readable.
     const OPACITY: f32 = 0.55;
 
-    if spotlights.is_empty() {
-        return None;
-    }
     let spotlights: Vec<Rect> = spotlights
         .iter()
         .map(|spotlight| spotlight.intersection(area))
+        .filter(|spotlight| !spotlight.is_empty())
         .collect();
+    if spotlights.is_empty() {
+        return None;
+    }
     // The edges divide the image into rows. In each row, the dark parts are the
     // gaps between the spotlights. Spotlights can overlap.
     let mut edges: Vec<f32> = spotlights
@@ -647,5 +648,17 @@ mod tests {
             }
         }
         assert_eq!(dimming(image, &[]), None);
+    }
+
+    #[test]
+    fn a_spotlight_outside_the_image_changes_nothing() {
+        let image = rect(0., 0., 100., 100.);
+        let outside = rect(150., 10., 50., 10.);
+        assert_eq!(dimming(image, &[outside]), None);
+        let inside = rect(10., 10., 20., 20.);
+        assert_eq!(
+            dimming(image, &[inside, outside]),
+            dimming(image, &[inside])
+        );
     }
 }

@@ -19,6 +19,9 @@ const SIGNATURE: [u8; 5] = *b"SHOTS";
 const VERSION: u8 = 1;
 const LENGTH_SIZE: usize = size_of::<u64>();
 
+/// The largest number of pixels for one point on the display.
+pub const MAX_SCALE: f32 = 4.;
+
 /// The description of a screenshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Contents {
@@ -104,11 +107,10 @@ fn is_usable(contents: &Contents) -> bool {
         (0. ..=MAX_PADDING).contains(&backdrop.padding)
             && (0. ..=MAX_PADDING).contains(&backdrop.corner_radius)
     });
-    contents.scale.is_finite()
-        && contents.scale > 0.
+    (1. ..=MAX_SCALE).contains(&contents.scale)
         && crop.is_none_or(|crop| crop.is_finite())
         && has_valid_backdrop
-        && annotations.iter().all(|annotation| annotation.is_finite())
+        && annotations.iter().all(|annotation| annotation.is_usable())
 }
 
 #[cfg(test)]
@@ -227,9 +229,25 @@ mod tests {
         if let Some(backdrop) = &mut large.state.backdrop {
             backdrop.padding = 1e9;
         }
-        let mut flat = contents();
-        flat.scale = 0.;
-        for contents in [large, flat] {
+        let with_scale = |scale| Contents {
+            scale,
+            ..contents()
+        };
+        let with_width = |width| {
+            let mut contents = contents();
+            Arc::make_mut(&mut contents.state.annotations[0])
+                .style
+                .width = width;
+            contents
+        };
+        for contents in [
+            large,
+            with_scale(0.),
+            with_scale(1e-6),
+            with_scale(1e6),
+            with_width(0.),
+            with_width(1e9),
+        ] {
             let file = write_file(&contents, PNG).unwrap();
             assert!(matches!(read_file(&file), Err(ReadError::InvalidNumber)));
         }
