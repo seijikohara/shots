@@ -9,7 +9,10 @@ use crate::{
 };
 
 /// The largest transparent corner of a window in pixels.
-pub(crate) const WINDOW_CORNER: usize = 72;
+const WINDOW_CORNER: f32 = 72.;
+/// The largest corner relative to the shorter side. A larger corner belongs to
+/// an image with another form, such as a circle.
+const CORNER_SHARE: f32 = 0.25;
 
 /// A pixel is visible from this alpha value.
 const VISIBLE: u8 = 128;
@@ -19,7 +22,7 @@ const VISIBLE: u8 = 128;
 pub(crate) enum Opacity {
     /// No part.
     Opaque,
-    /// The first and the last rows, like the round corners of a window.
+    /// The four corners, like the round corners of a window.
     Corners,
     /// Any part, but no pixel is invisible outside the corners. The edge of a
     /// window can be translucent.
@@ -31,17 +34,21 @@ pub(crate) enum Opacity {
 impl Opacity {
     /// Measures the pixels in `area`.
     pub fn of(image: &dyn Pixels, area: Rect) -> Self {
+        let lowest = |pixels: &[[u8; BYTES_PER_PIXEL]]| {
+            let alphas = pixels.iter().map(|pixel| pixel[3]);
+            alphas.min().unwrap_or(u8::MAX)
+        };
+        let corner = corner_size(area) as usize;
         let last_row = (area.size.height as usize).saturating_sub(1);
         let (mut corners, mut middle) = (u8::MAX, u8::MAX);
         for (index, row) in rows(image, area).enumerate() {
-            let alpha = row.iter().map(|pixel| pixel[3]).min().unwrap_or(u8::MAX);
-            let is_in_corner = index.min(last_row - index) < WINDOW_CORNER;
-            let part = if is_in_corner {
-                &mut corners
-            } else {
-                &mut middle
-            };
-            *part = alpha.min(*part);
+            let is_in_corner = index.min(last_row - index) < corner;
+            // The corner is never larger than a half of the row.
+            let side = if is_in_corner { corner } else { 0 };
+            let (left, rest) = row.split_at(side);
+            let (center, right) = rest.split_at(rest.len() - side);
+            corners = corners.min(lowest(left)).min(lowest(right));
+            middle = middle.min(lowest(center));
         }
         match (corners, middle) {
             (u8::MAX, u8::MAX) => Self::Opaque,
@@ -50,6 +57,13 @@ impl Opacity {
             _ => Self::Transparent,
         }
     }
+}
+
+/// Returns the side of the squares that contain the transparent corners of a
+/// window, in whole pixels.
+pub(crate) fn corner_size(area: Rect) -> f32 {
+    let shorter = area.size.width.min(area.size.height);
+    WINDOW_CORNER.min(shorter * CORNER_SHARE).max(0.).floor()
 }
 
 /// Returns `area` without the invisible pixels at both ends of each row. Equal
@@ -119,6 +133,9 @@ mod tests {
             (&[][..], Opacity::Opaque),
             (&[(0, 0, 0)], Opacity::Corners),
             (&[(39, 199, 0)], Opacity::Corners),
+            (&[(9, 9, 0)], Opacity::Corners),
+            (&[(10, 0, 0)], Opacity::Transparent),
+            (&[(0, 10, 0)], Opacity::Transparent),
             (&[(0, 0, 0), (0, 100, 200)], Opacity::Translucent),
             (&[(20, 100, 0)], Opacity::Transparent),
         ] {

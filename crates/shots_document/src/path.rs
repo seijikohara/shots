@@ -11,6 +11,12 @@ const CIRCLE: f32 = 0.552_284_8;
 
 /// The number of lines that replace a curve for measurements.
 const CURVE_STEPS: u8 = 12;
+/// The number of lines that replace a curve if a small difference is
+/// acceptable.
+const COARSE_CURVE_STEPS: u8 = 2;
+/// The largest number of points that one line replaces. The limit keeps the
+/// time proportional to the number of points.
+const MAX_SKIPPED: usize = 16;
 
 /// A part of a [`Path`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -198,6 +204,34 @@ impl Path {
 
     /// Returns the contours as straight lines, for measurements.
     pub fn flattened(&self) -> Vec<Vec<Point>> {
+        self.flattened_with(CURVE_STEPS)
+    }
+
+    /// Returns few straight lines near the path. Every line replaces only
+    /// points that are closer to it than `tolerance`.
+    pub(crate) fn simplified(&self, tolerance: f32) -> Self {
+        let mut path = Self::new();
+        for contour in self.flattened_with(COARSE_CURVE_STEPS) {
+            let mut points: Vec<Point> = contour.first().copied().into_iter().collect();
+            let mut start = 0;
+            for end in 2..contour.len() {
+                let is_near = |point: &Point| {
+                    distance_to_line(*point, contour[start], contour[end]) <= tolerance
+                };
+                let skipped = &contour[start + 1..end];
+                if skipped.len() >= MAX_SKIPPED || !skipped.iter().all(is_near) {
+                    start = end - 1;
+                    points.push(contour[start]);
+                }
+            }
+            points.extend(contour.last());
+            path.extend(&Self::polyline(&points));
+        }
+        path
+    }
+
+    /// Replaces each curve with a number of straight lines.
+    fn flattened_with(&self, steps: u8) -> Vec<Vec<Point>> {
         let mut contours: Vec<Vec<Point>> = Vec::new();
         for &segment in &self.segments {
             if let Segment::Move(to) = segment {
@@ -213,13 +247,13 @@ impl Path {
             match segment {
                 Segment::Move(_) => {}
                 Segment::Line(to) => contour.push(to),
-                Segment::Quad(control, to) => contour.extend((1..=CURVE_STEPS).map(|step| {
-                    let share = f32::from(step) / f32::from(CURVE_STEPS);
+                Segment::Quad(control, to) => contour.extend((1..=steps).map(|step| {
+                    let share = f32::from(step) / f32::from(steps);
                     quadratic(from, control, to, share)
                 })),
                 Segment::Cubic(first, second, to) => {
-                    contour.extend((1..=CURVE_STEPS).map(|step| {
-                        let share = f32::from(step) / f32::from(CURVE_STEPS);
+                    contour.extend((1..=steps).map(|step| {
+                        let share = f32::from(step) / f32::from(steps);
                         cubic(from, first, second, to, share)
                     }));
                 }
@@ -271,14 +305,19 @@ fn cubic(from: Point, first: Point, second: Point, to: Point, share: f32) -> Poi
 }
 
 /// Returns the shortest distance from `position` to a straight line.
-pub(crate) fn distance_to_line(position: Point, from: Point, to: Point) -> f32 {
+fn distance_to_line(position: Point, from: Point, to: Point) -> f32 {
+    position.distance(nearest_on_line(position, from, to))
+}
+
+/// Returns the point on a straight line that is closest to `position`.
+pub(crate) fn nearest_on_line(position: Point, from: Point, to: Point) -> Point {
     let line = to - from;
     let length_squared = line.dot(line);
     if length_squared <= f32::EPSILON {
-        return position.distance(from);
+        return from;
     }
     let share = ((position - from).dot(line) / length_squared).clamp(0., 1.);
-    position.distance(from.lerp(to, share))
+    from.lerp(to, share)
 }
 
 /// Returns 1 or -1 if a horizontal ray to the right of `position` crosses the

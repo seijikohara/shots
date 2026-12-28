@@ -289,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn a_small_image_without_corners_has_no_rectangular_shadow() {
+        const SIDE: usize = 128;
+        let mut document = Document::new(size(SIDE as f32, SIDE as f32));
+        document.edit(|state| state.backdrop = Some(BACKDROP));
+        let mut circle = Bitmap::filled(SIDE, SIDE, [1, 2, 3, 255]);
+        let center = SIDE as f32 / 2.;
+        for (index, pixel) in circle.bytes_mut().chunks_mut(4).enumerate() {
+            let (x, y) = ((index % SIDE) as f32, (index / SIDE) as f32);
+            if (x + 0.5 - center).hypot(y + 0.5 - center) > center {
+                pixel.fill(0);
+            }
+        }
+        let mut below = |shadow: bool| {
+            let backdrop = Backdrop { shadow, ..BACKDROP };
+            document.edit(|state| state.backdrop = Some(backdrop));
+            let composition = Composer::new().compose(document.state(), &circle, &Boxes);
+            composition.below
+        };
+        assert_eq!(below(true), below(false));
+    }
+
+    #[test]
     fn a_crop_keeps_the_backdrop_behind_the_other_corners() {
         let mut document = Document::new(size(100., 80.));
         document.edit(|state| state.backdrop = Some(BACKDROP));

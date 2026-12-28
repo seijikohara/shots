@@ -48,13 +48,14 @@ const CORNER_RADIUS: f32 = 10.;
 /// A shape that is smaller comes from a click without a movement. The unit is
 /// one point of the window.
 const MIN_DRAG: f32 = 3.;
+/// A smaller new crop is an accident, because its handles would cover it. The
+/// unit is one point of the window.
+const MIN_CROP: f32 = 8.;
 /// The distance between the pointer and a line that the pointer still reaches,
 /// in points of the window.
 const LINE_REACH: f32 = 5.;
 /// The distance between an annotation and its copy, in points of the display.
 const COPY_OFFSET: f32 = 12.;
-/// How often a finished search for private text checks for the end of a drag.
-const DRAG_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the editor shows the result of a command.
 const NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// The color of automatic redactions.
@@ -572,15 +573,11 @@ impl Editor {
                     .collect();
                 self.selection.extend(found);
             }
-            Gesture::NewCrop { original, .. }
-            | Gesture::MoveCrop { original, .. }
-            | Gesture::ReshapeCrop { original, .. } => {
-                let is_accidental = self
-                    .crop
-                    .is_none_or(|crop| crop.size.width < 1. || crop.size.height < 1.);
-                if is_accidental {
-                    self.crop = Some(original);
-                }
+            Gesture::NewCrop { original, .. } => {
+                self.restore_small_crop(MIN_CROP / view.zoom, original);
+            }
+            Gesture::MoveCrop { original, .. } | Gesture::ReshapeCrop { original, .. } => {
+                self.restore_small_crop(1., original);
             }
             Gesture::SelectText => {}
         }
@@ -620,9 +617,7 @@ impl Editor {
     /// window, also if the user did not confirm the crop.
     fn complete(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.settle(window, cx);
-        if self.crop.is_some() {
-            self.apply_crop(cx);
-        }
+        self.apply_crop(cx);
     }
 
     fn update_cursor(&mut self, position: gpui::Point<Pixels>, view: View, cx: &mut Context<Self>) {
@@ -694,6 +689,14 @@ impl Editor {
         });
     }
 
+    /// Restores the last crop if the new one is smaller than `min_size`.
+    fn restore_small_crop(&mut self, min_size: f32, original: Rect) {
+        let is_small = |crop: Rect| crop.size.width < min_size || crop.size.height < min_size;
+        if self.crop.is_none_or(is_small) {
+            self.crop = Some(original);
+        }
+    }
+
     fn set_crop_draft(&mut self, area: Rect) {
         self.crop = Some(area.intersection(self.picture.area()).rounded());
     }
@@ -703,11 +706,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// Confirms the visible crop, if there is one.
     fn apply_crop(&mut self, cx: &mut Context<Self>) {
         if let Some(crop) = self.crop.take() {
             self.document.set_crop(Some(crop));
+            self.leave_crop(cx);
         }
-        self.leave_crop(cx);
     }
 
     /// Returns to the select tool. The image has a new size, so the window
@@ -1071,7 +1075,7 @@ impl Editor {
         if self.is_asking {
             return Task::ready(false);
         }
-        self.complete(window, cx);
+        self.settle(window, cx);
         if !self.has_unsaved_changes() {
             return Task::ready(true);
         }
@@ -1113,8 +1117,8 @@ impl Editor {
             ];
             window.prompt(
                 PromptLevel::Warning,
-                "Save the annotated screenshot?",
-                Some("The annotations are lost if you discard them."),
+                "Save the changes to the screenshot?",
+                Some("The changes are lost if you discard them."),
                 &answers,
                 cx,
             )
@@ -1123,10 +1127,17 @@ impl Editor {
             return true;
         };
         match answer.await {
-            Ok(SAVE) => match editor.update(cx, |editor, cx| editor.save_to(None, cx)) {
-                Ok(saving) => saving.await,
-                Err(_) => false,
-            },
+            Ok(SAVE) => {
+                let saving = editor.update(cx, |editor, cx| {
+                    // The file looks like the window, as with the command.
+                    editor.apply_crop(cx);
+                    editor.save_to(None, cx)
+                });
+                match saving {
+                    Ok(saving) => saving.await,
+                    Err(_) => false,
+                }
+            }
             Ok(DISCARD) => true,
             _ => false,
         }
@@ -1135,7 +1146,7 @@ impl Editor {
     /// Closes the window after the user decided what to do with unsaved
     /// annotations. Returns whether the window can close immediately.
     fn request_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        self.complete(window, cx);
+        self.settle(window, cx);
         if !self.has_unsaved_changes() {
             return true;
         }
@@ -1191,10 +1202,6 @@ impl Editor {
         });
         cx.spawn(async move |editor, cx| {
             let areas = areas.await;
-            // The covers must not become a part of a drag.
-            while editor.read_with(cx, |editor, _| editor.gesture.is_some())? {
-                cx.background_executor().timer(DRAG_CHECK_INTERVAL).await;
-            }
             editor.update(cx, |editor, cx| {
                 editor.is_working = false;
                 match areas {
@@ -1234,22 +1241,14 @@ impl Editor {
             self.show_notice("All private text is already redacted", cx);
             return;
         }
-        // The covers are their own step in the history, also while the user
-        // writes a text.
-        if self.text.is_some() {
-            self.document.commit();
-        }
-        self.document.begin();
-        for area in &new {
-            // Only an opaque cover removes all information.
-            let (area, method) = (*area, Method::Cover);
-            self.document.add(Shape::Redaction { area, method }, style);
-        }
-        self.document.commit();
-        if self.text.is_some() {
-            self.document.begin();
-        }
         let count = count(new.len(), "item");
+        // Only an opaque cover removes all information.
+        let cover = |area| Shape::Redaction {
+            area,
+            method: Method::Cover,
+        };
+        let covers = new.into_iter().map(cover).collect();
+        self.document.add_separately(covers, style);
         self.show_notice(format!("Redacted {count}. Check the rest of the image"), cx);
     }
 

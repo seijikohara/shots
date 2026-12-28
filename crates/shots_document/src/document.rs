@@ -311,6 +311,30 @@ impl Document {
         ids
     }
 
+    /// Adds annotations as their own step of the history. A transaction
+    /// continues, and its end or its reversal does not affect the annotations.
+    pub fn add_separately(&mut self, shapes: Vec<Shape>, style: Style) {
+        let new: Vec<Arc<Annotation>> = shapes
+            .into_iter()
+            .map(|shape| {
+                let id = self.new_id();
+                Arc::new(Annotation { id, shape, style })
+            })
+            .collect();
+        let Some(mut checkpoint) = self.checkpoint.take() else {
+            self.edit(|state| state.annotations.extend(new));
+            return;
+        };
+        if !new.is_empty() {
+            self.undo.push(checkpoint.clone());
+            self.redo.clear();
+        }
+        // The new step comes before the transaction.
+        checkpoint.annotations.extend(new.iter().cloned());
+        self.state.annotations.extend(new);
+        self.checkpoint = Some(checkpoint);
+    }
+
     /// Changes the drawing order. The selected annotations keep their order
     /// among each other.
     pub fn reorder(&mut self, ids: &[AnnotationId], order: Order) {
@@ -591,6 +615,28 @@ mod tests {
         document.remove(&[id]);
         document.cancel();
         assert_eq!(ids(&document), [id]);
+    }
+
+    #[test]
+    fn a_separate_step_comes_before_the_transaction() {
+        let mut document = document();
+        document.begin();
+        let id = document.add(line(10.), STYLE);
+        document.add_separately(vec![line(20.), line(30.)], STYLE);
+        document.update(&[id], |line| *line = line.translated(point(1., 0.)));
+        assert_eq!(document.state().annotations.len(), 3);
+        document.commit();
+        assert!(document.undo());
+        let separate = ids(&document);
+        assert!(separate.len() == 2 && !separate.contains(&id));
+        assert!(document.undo());
+        assert!(ids(&document).is_empty() && !document.can_undo());
+
+        document.begin();
+        document.add(line(10.), STYLE);
+        document.add_separately(vec![line(20.)], STYLE);
+        document.cancel();
+        assert_eq!(document.state().annotations.len(), 1);
     }
 
     #[test]

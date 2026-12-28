@@ -151,7 +151,8 @@ A second search adds covers only for text that has no cover.
 | Keep the image visible | Press <kbd>⌘P</kbd>. The image stays above all windows. |
 | Copy the text of the image | Press <kbd>⌥⌘C</kbd>. The result contains no text from a redaction or from outside the crop. |
 
-Shots asks you before it closes a window with unsaved annotations, also when you quit the app.
+Shots asks you before it closes a window with unsaved changes, also when you quit the app.
+A crop that you did not confirm is not a change. If you select **Save**, Shots applies it first.
 After you copy the image, the window closes without a question.
 A window with a `.shots` document still asks you, because its file does not contain the new changes.
 

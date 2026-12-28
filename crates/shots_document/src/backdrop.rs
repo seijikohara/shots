@@ -8,7 +8,7 @@ use crate::{
     bitmap::{BYTES_PER_PIXEL, Bitmap},
     color::Color,
     geometry::{Rect, point, rect},
-    opacity::WINDOW_CORNER,
+    opacity::corner_size,
 };
 
 /// The opacity of the shadow in its darkest part.
@@ -121,7 +121,7 @@ impl Painter {
         let shorter = area.size.width.min(area.size.height);
         let radius = match layer {
             Layer::Above => backdrop.corner_radius,
-            Layer::Below | Layer::Behind => WINDOW_CORNER as f32,
+            Layer::Below | Layer::Behind => corner_size(area),
         };
         Self {
             backdrop,

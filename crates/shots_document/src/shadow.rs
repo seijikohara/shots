@@ -12,7 +12,7 @@ use crate::{
     bitmap::{BYTES_PER_PIXEL, Bitmap},
     color::Color,
     geometry::{Point, Rect, point, rect},
-    path::{Path, distance_to_line},
+    path::{Path, nearest_on_line},
     scene::{Body, Item, letter_halo_width},
     text::TextShaper,
 };
@@ -33,6 +33,9 @@ const LINES: (f32, f32) = (4., 12.);
 /// The number of pixels between a letter and the end of its shadow in the
 /// small image.
 const LETTER_BLUR: f32 = 5.;
+/// The largest distance between a freehand line and its shadow, relative to the
+/// blur. A freehand line can have thousands of points.
+const PEN_TOLERANCE: f32 = 0.05;
 
 /// Creates shadows and keeps the images for letters between two frames.
 #[derive(Debug, Default)]
@@ -68,8 +71,14 @@ impl Shadows {
                 })
                 .into_iter()
                 .collect(),
-            _ => Body::new(annotation, shaper)
-                .map(|body| lines(&body, style))
+            shape => Body::new(annotation, shaper)
+                .map(|mut body| {
+                    if matches!(shape, Shape::Pen { .. }) {
+                        let tolerance = Profile::new(style).blur * PEN_TOLERANCE;
+                        body.path = body.path.simplified(tolerance);
+                    }
+                    lines(&body, style)
+                })
                 .unwrap_or_default(),
         }
     }
@@ -176,31 +185,16 @@ fn letter_image(outline: &Path, border: f32, profile: Profile) -> Option<(Rect, 
     let columns = (area.size.width / cell).ceil() as usize;
     let rows = (area.size.height / cell).ceil() as usize;
 
-    let mut distances = vec![f32::INFINITY; columns * rows];
-    let contours = outline.flattened();
-    for line in contours.iter().flat_map(|contour| contour.windows(2)) {
-        let (from, to) = (line[0], line[1]);
-        // Only the cells near the line can have a shadow.
-        let near = Rect::from_corners(from, to).expanded(reach);
-        let index = |position: f32, start: f32| ((position - start) / cell).max(0.) as usize;
-        for row in index(near.top(), area.top())..=index(near.bottom(), area.top()).min(rows - 1) {
-            let first = index(near.left(), area.left());
-            let last = index(near.right(), area.left()).min(columns - 1);
-            for column in first..=last {
-                let center = area.origin
-                    + Point {
-                        x: (column as f32 + 0.5) * cell,
-                        y: (row as f32 + 0.5) * cell,
-                    };
-                let distance = &mut distances[row * columns + column];
-                *distance = distance.min(distance_to_line(center, from, to));
-            }
-        }
-    }
+    let distances = Grid::new(columns, rows, |position| {
+        // The center of the first cell is the origin of the grid.
+        let center = point(0.5 * cell, 0.5 * cell);
+        (position - area.origin - center) * (1. / cell)
+    })
+    .distances(outline);
     let bytes: Vec<u8> = distances
         .into_iter()
         .flat_map(|distance| {
-            let opacity = Profile::opacity(profile.share(distance - border));
+            let opacity = Profile::opacity(profile.share(distance * cell - border));
             Color::BLACK.with_opacity(opacity).to_bgra()
         })
         .collect();
@@ -213,6 +207,103 @@ fn letter_image(outline: &Path, border: f32, profile: Profile) -> Option<(Rect, 
         rows as f32 * cell,
     );
     Some((area, Arc::new(image)))
+}
+
+/// Measures the distance from every cell to a path.
+///
+/// The time depends on the number of cells and hardly on the number of curves,
+/// so a long text stays fast while the user writes.
+struct Grid<F> {
+    columns: usize,
+    rows: usize,
+    /// Converts a position to columns and rows.
+    to_cells: F,
+}
+
+impl<F: Fn(Point) -> Point> Grid<F> {
+    const fn new(columns: usize, rows: usize, to_cells: F) -> Self {
+        Self {
+            columns,
+            rows,
+            to_cells,
+        }
+    }
+
+    /// Returns the distances in cells.
+    fn distances(&self, path: &Path) -> Vec<f32> {
+        let mut nearest = self.points_near(path);
+        self.spread(&mut nearest);
+        (0..self.rows)
+            .flat_map(|row| (0..self.columns).map(move |column| cell_center(column, row)))
+            .zip(nearest)
+            .map(|(center, nearest)| center.distance(nearest))
+            .collect()
+    }
+
+    /// Returns the nearest point of the path for the cells that touch it. The
+    /// other points are infinite.
+    fn points_near(&self, path: &Path) -> Vec<Point> {
+        let unknown = point(f32::INFINITY, f32::INFINITY);
+        let mut nearest = vec![unknown; self.columns * self.rows];
+        let contours = path.map(&self.to_cells).flattened();
+        for line in contours.iter().flat_map(|contour| contour.windows(2)) {
+            let (from, to) = (line[0], line[1]);
+            let area = Rect::from_corners(from, to).expanded(1.);
+            let last_row = (area.bottom() as usize).min(self.rows - 1);
+            let last_column = (area.right() as usize).min(self.columns - 1);
+            for row in area.top().max(0.) as usize..=last_row {
+                for column in area.left().max(0.) as usize..=last_column {
+                    let center = cell_center(column, row);
+                    let candidate = nearest_on_line(center, from, to);
+                    improve(&mut nearest[row * self.columns + column], center, candidate);
+                }
+            }
+        }
+        nearest
+    }
+
+    /// Gives every cell the nearest point of its neighbors, first downward and
+    /// then upward.
+    fn spread(&self, nearest: &mut [Point]) {
+        let mut last = vec![point(f32::INFINITY, f32::INFINITY); self.columns];
+        let rows = (0..self.rows).chain((0..self.rows).rev());
+        for row in rows {
+            let start = row * self.columns;
+            let cells = &mut nearest[start..start + self.columns];
+            for (column, cell) in cells.iter_mut().enumerate() {
+                let center = cell_center(column, row);
+                let first = column.saturating_sub(1);
+                for candidate in &last[first..(column + 2).min(self.columns)] {
+                    improve(cell, center, *candidate);
+                }
+            }
+            for column in 1..self.columns {
+                let candidate = cells[column - 1];
+                improve(&mut cells[column], cell_center(column, row), candidate);
+            }
+            for column in (1..self.columns).rev() {
+                let candidate = cells[column];
+                improve(
+                    &mut cells[column - 1],
+                    cell_center(column - 1, row),
+                    candidate,
+                );
+            }
+            last.copy_from_slice(cells);
+        }
+    }
+}
+
+fn cell_center(column: usize, row: usize) -> Point {
+    point(column as f32, row as f32)
+}
+
+/// Replaces `nearest` if `candidate` is closer to `center`.
+fn improve(nearest: &mut Point, center: Point, candidate: Point) {
+    let distance = |to: Point| (to - center).dot(to - center);
+    if distance(candidate) < distance(*nearest) {
+        *nearest = candidate;
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +394,40 @@ mod tests {
             let [.., alpha] = image.pixel(column, row).unwrap();
             let difference = (1. - light) - f32::from(alpha) / 255.;
             assert!(difference.abs() < 0.12, "{y}: {difference}");
+        }
+    }
+
+    #[test]
+    fn a_grid_contains_the_distances_to_the_path() {
+        let mut path = Path::ellipse(rect(9., 7., 22., 12.));
+        path.extend(&Path::line(point(5., 30.), point(34., 25.)));
+        let (columns, rows) = (40, 36);
+        let distances = Grid::new(columns, rows, |position| position).distances(&path);
+        for (index, distance) in distances.into_iter().enumerate() {
+            let center = cell_center(index % columns, index / columns);
+            let difference = distance - path.distance_to(center);
+            assert!(difference.abs() < 0.1, "{center:?}: {difference}");
+        }
+    }
+
+    #[test]
+    fn the_shadow_of_a_freehand_line_has_few_points() {
+        let points: Vec<Point> = (0..1000)
+            .map(|x| x as f32)
+            .map(|x| point(x, 60. * (x / 90.).sin()))
+            .collect();
+        let line = Path::freehand(&points);
+        let items = Shadows::default().items(&annotation(Shape::Pen { points }, STYLE), &Boxes);
+        let profile = Profile::new(STYLE);
+        for item in &items {
+            let Item::Stroke { path, .. } = item else {
+                panic!("the shadow of a line consists of lines: {item:?}");
+            };
+            assert!(path.segments().len() < 200, "{}", path.segments().len());
+            let path = path.translated(point(0., -profile.offset));
+            for position in line.flattened().concat() {
+                assert!(path.distance_to(position) <= 2. * PEN_TOLERANCE * profile.blur);
+            }
         }
     }
 

@@ -563,6 +563,15 @@ fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
     let state = state(&editor, cx);
     assert_eq!(text_of(&state), Some("abv"));
     assert_eq!(state.covers().collect::<Vec<_>>(), [area]);
+
+    // The first step of the history is the text, and the second one is the
+    // cover.
+    cx.simulate_keystrokes("escape cmd-z");
+    let state = self::state(&editor, cx);
+    assert_eq!(text_of(&state), None);
+    assert_eq!(state.covers().count(), 1);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(self::state(&editor, cx), State::default());
 }
 
 // The end of a window
@@ -681,4 +690,39 @@ fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     let area = shots_document::rect(200., 100., 400., 200.);
     assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+#[gpui::test]
+fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    let before = state(&editor, cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(state(&editor, cx), before);
+    assert_eq!(before.crop, None);
+}
+
+#[gpui::test]
+fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test]
+fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(105., 54.));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(&editor, cx).crop, None);
 }
