@@ -9,6 +9,7 @@ mod convert;
 mod defaults;
 mod error;
 mod hotkey;
+mod memory;
 mod quit;
 mod recognition;
 mod render;
@@ -22,6 +23,7 @@ pub use codec::{Encoding, decode, encode, encode_pdf};
 pub use defaults::{read_text, write_text};
 pub use error::Error;
 pub use hotkey::{HotKeyError, HotKeys, Shortcut};
+pub use memory::ImageAllocator;
 pub use quit::{allow_quit, protect_unsaved_windows};
 pub use recognition::{TextLine, find_private_areas, recognize_text};
 pub use render::render;
@@ -32,4 +34,4 @@ pub use system::{
     show_earlier_instance, starts_at_login,
 };
 pub use text::CoreTextShaper;
-pub use window::{NativeWindow, pointer_display};
+pub use window::{NativeWindow, free_closed_windows, pointer_display};

@@ -142,6 +142,24 @@ The [user guide](docs/guide.md) explains all tools, the settings, and all keyboa
 
 ![The selection of an area with the loupe](docs/images/area-dark.png)
 
+## Performance
+
+| State | Measurement | Value |
+| --- | --- | --- |
+| In the menu bar after the start | Memory | 14 MB |
+| In the menu bar after several screenshots | Memory | 31 to 42 MB |
+| In the menu bar | CPU time in 10.7 s | 1.3 ms |
+| Selection of an area on three displays | Memory | 379 MB |
+| Selection of an area on three displays | Time until all displays show the selection | 193 to 230 ms |
+| Editor with a screenshot of 3840 × 2160 pixels | Memory | 166 MB |
+
+The values come from a release build on December 29, 2026. These conditions apply:
+
+- **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5.
+- **Displays:** Two displays with 3840 × 2160 pixels and one display with 2560 × 1600 pixels.
+- **Memory:** The physical footprint that the command `footprint` reports.
+- **Time:** A test program sends the command to the app. The time does not include the delay of the keyboard.
+
 ## Limits
 
 - **Detection of private text:** Text recognition can miss a word, and Shots knows only some types of private text. Check the image before you share it.
