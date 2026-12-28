@@ -11,7 +11,7 @@ use crate::{
     assets::Icon,
     theme::{ActiveTheme as _, follow_appearance},
     ui::{
-        components::{Button, window_root},
+        components::{Button, close_window, window_root},
         toast,
     },
     windows,
@@ -87,6 +87,7 @@ impl Render for Permission {
         });
         window_root(theme)
             .track_focus(&self.focus)
+            .on_action(close_window)
             .flex()
             .flex_col()
             .gap_3()
@@ -110,7 +111,8 @@ impl Render for Permission {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("restart", "Restart Shots").on_click(|_, _, cx| cx.restart()),
+                        Button::new("restart", "Restart Shots")
+                            .on_click(|_, _, cx| windows::restart(cx)),
                     )
                     .child(
                         Button::new("open-settings", "Open System Settings")

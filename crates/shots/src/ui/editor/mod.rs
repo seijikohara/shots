@@ -6,15 +6,17 @@ mod input;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use futures_channel::oneshot;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, Global, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, PromptButton, PromptLevel, Render,
-    SharedString, Subscription, Task, Window, div, prelude::*, px,
+    App, AsyncWindowContext, Bounds, Context, CursorStyle, FocusHandle, Focusable, Global,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
+    PromptButton, PromptLevel, Render, SharedString, Subscription, Task, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use jiff::ZonedDateTime;
 use shots_document::{
-    Annotation, AnnotationId, Backdrop, Color, Composer, Document, Handle, Method, Order,
-    Pixels as _, Point, Rect, Shape, State, Style, Tool, ToolOptions, point,
+    Annotation, AnnotationId, Backdrop, Bitmap, Color, Composer, Document, Handle, Method, Order,
+    Pixels as _, Point, Rect, Redactions, Shape, State, Style, Tool, ToolOptions, point,
 };
 use shots_macos::{CoreTextShaper, find_private_areas, recognize_text};
 
@@ -65,6 +67,7 @@ impl Global for CopiedAnnotations {}
 /// The style of new annotations. All editors share it.
 #[derive(Clone, Copy)]
 struct LastStyle {
+    /// The first tool of a new editor. It always draws something.
     tool: Tool,
     options: ToolOptions,
     color: Color,
@@ -109,7 +112,7 @@ enum Gesture {
     /// Selects a part of a text.
     SelectText,
     /// Draws a new crop.
-    NewCrop { start: Point },
+    NewCrop { start: Point, original: Rect },
     /// Moves the crop.
     MoveCrop { start: Point, original: Rect },
     /// Moves an edge or a corner of the crop.
@@ -119,6 +122,7 @@ enum Gesture {
 /// The view that shows and changes a screenshot.
 pub struct Editor {
     focus: FocusHandle,
+    tool: Tool,
     document: Document,
     picture: Picture,
     thumbnail: Thumbnail,
@@ -144,8 +148,14 @@ pub struct Editor {
     notice: Option<SharedString>,
     notice_timer: Task<()>,
     is_working: bool,
+    /// The user must answer a question before the window closes.
+    is_asking: bool,
+    /// The number of files that the editor currently writes.
+    running_saves: usize,
+    /// The end of the last save. Saves do not overlap.
+    last_save: Option<oneshot::Receiver<()>>,
     drag_file: Option<DragFile>,
-    _appearance: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Editor {
@@ -162,7 +172,7 @@ impl Editor {
         let editor = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             editor
-                .update(cx, |editor, cx| editor.confirm_close(window, cx))
+                .update(cx, |editor, cx| editor.request_close(window, cx))
                 .unwrap_or(true)
         });
         let name = file.as_ref().and_then(|file| file.file_name()).map_or_else(
@@ -175,6 +185,7 @@ impl Editor {
         let file = file.filter(|file| output::is_document(file));
         Self {
             focus,
+            tool: Self::last_style(cx).tool,
             document: Document::with_state(picture.size(), state),
             picture,
             thumbnail: Thumbnail::default(),
@@ -194,8 +205,15 @@ impl Editor {
             notice: None,
             notice_timer: Task::ready(()),
             is_working: false,
+            is_asking: false,
+            running_saves: 0,
+            last_save: None,
             drag_file: None,
-            _appearance: follow_appearance(window, cx),
+            _subscriptions: [
+                follow_appearance(window, cx),
+                // The bar shows the style of new annotations.
+                cx.observe_global::<LastStyle>(|_, cx| cx.notify()),
+            ],
         }
     }
 
@@ -216,10 +234,6 @@ impl Editor {
 
     fn last_style(cx: &App) -> LastStyle {
         cx.try_global::<LastStyle>().copied().unwrap_or_default()
-    }
-
-    fn tool(cx: &App) -> Tool {
-        Self::last_style(cx).tool
     }
 
     /// Returns the style of a new annotation.
@@ -338,7 +352,7 @@ impl Editor {
             self.click_in_text(event, position, window, cx);
             return;
         }
-        let tool = Self::tool(cx);
+        let tool = self.tool;
         if tool == Tool::Crop {
             self.start_crop_gesture(event.position, view);
             cx.notify();
@@ -488,7 +502,7 @@ impl Editor {
                 });
             }
             Gesture::SelectText => self.extend_text_selection(position),
-            Gesture::NewCrop { start } => {
+            Gesture::NewCrop { start, .. } => {
                 let area = Tool::Spotlight
                     .shape_at(start, ToolOptions::default(), 0)
                     .map(|mut shape| {
@@ -537,7 +551,9 @@ impl Editor {
                     }
                 }
             }
-            Gesture::Move { .. } | Gesture::Reshape { .. } => self.document.commit(),
+            Gesture::Move { .. } | Gesture::Reshape { .. } => {
+                self.document.commit();
+            }
             Gesture::Marquee { start, current } => {
                 let area = Rect::from_corners(start, current);
                 let found: Vec<AnnotationId> = self
@@ -551,12 +567,12 @@ impl Editor {
                     .collect();
                 self.selection.extend(found);
             }
-            Gesture::NewCrop { .. } => {
+            Gesture::NewCrop { original, .. } => {
                 let is_accidental = self
                     .crop
                     .is_none_or(|crop| crop.size.width < 1. || crop.size.height < 1.);
                 if is_accidental {
-                    self.crop = Some(self.document.visible_area());
+                    self.crop = Some(original);
                 }
             }
             Gesture::SelectText | Gesture::MoveCrop { .. } | Gesture::ReshapeCrop { .. } => {}
@@ -564,8 +580,37 @@ impl Editor {
         cx.notify();
     }
 
+    /// Ends the gesture and restores the state from its start. Returns whether
+    /// there was a gesture.
+    fn cancel_gesture(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(gesture) = self.gesture.take() else {
+            return false;
+        };
+        match gesture {
+            Gesture::Draw { .. } | Gesture::Move { .. } | Gesture::Reshape { .. } => {
+                self.document.cancel();
+                self.clean_selection();
+            }
+            Gesture::NewCrop { original, .. }
+            | Gesture::MoveCrop { original, .. }
+            | Gesture::ReshapeCrop { original, .. } => self.crop = Some(original),
+            // The text has its own step in the history.
+            Gesture::SelectText | Gesture::Marquee { .. } => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// Completes the gesture and the text. A command that changes the document
+    /// must not become a part of their step in the history.
+    fn settle(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let view = self.view(window);
+        self.finish_gesture(view, cx);
+        self.finish_text(cx);
+    }
+
     fn update_cursor(&mut self, position: gpui::Point<Pixels>, view: View, cx: &mut Context<Self>) {
-        let cursor = self.cursor_at(position, view, Self::tool(cx));
+        let cursor = self.cursor_at(position, view, self.tool);
         if cursor != self.cursor {
             self.cursor = cursor;
             cx.notify();
@@ -629,7 +674,7 @@ impl Editor {
             None if self.can_move_crop() && original.contains(start) => {
                 Gesture::MoveCrop { start, original }
             }
-            None => Gesture::NewCrop { start },
+            None => Gesture::NewCrop { start, original },
         });
     }
 
@@ -660,34 +705,47 @@ impl Editor {
     // Commands
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        let mut last = Self::last_style(cx);
-        let was_cropping = last.tool == Tool::Crop && self.crop.is_some();
-        last.tool = tool;
-        cx.set_global(last);
+        self.tool = tool;
+        if !matches!(tool, Tool::Select | Tool::Crop | Tool::Backdrop) {
+            let mut last = Self::last_style(cx);
+            last.tool = tool;
+            cx.set_global(last);
+        }
         if tool == Tool::Crop {
             self.selection.clear();
             self.crop = Some(self.document.visible_area());
             self.zoom_to_fit(cx);
-        } else if was_cropping {
-            self.crop = None;
+        } else if self.crop.take().is_some() {
             self.zoom_to_fit(cx);
         }
         cx.notify();
     }
 
     fn select_tool(&mut self, action: &SelectTool, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_text(cx);
+        self.settle(window, cx);
         self.set_tool(action.0, cx);
         self.focus.focus(window, cx);
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        self.finish_text(cx);
-        self.document.undo();
+        // The current action is the last change.
+        if self.cancel_gesture(cx) {
+            return;
+        }
+        let was_writing = self.text.is_some();
+        let has_new_step = self.finish_text(cx);
+        // Without a change of the text, the last step belongs to another
+        // annotation.
+        if has_new_step || !was_writing {
+            self.document.undo();
+        }
         self.after_history(cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_gesture(cx) {
+            return;
+        }
         self.finish_text(cx);
         self.document.redo();
         self.after_history(cx);
@@ -703,8 +761,15 @@ impl Editor {
 
     /// Copies the selected annotations. With a drawing tool, the last shape is
     /// always selected, so the command copies the image.
+    ///
+    /// The menu also contains this command while the user writes a text. The
+    /// other commands with a key for texts have the same distinction.
     fn copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::tool(cx) != Tool::Select || self.selection.is_empty() {
+        if self.text.is_some() {
+            self.copy_selected_text(cx);
+            return;
+        }
+        if self.tool != Tool::Select || self.selection.is_empty() {
             self.copy_image(&CopyImage, window, cx);
             return;
         }
@@ -718,8 +783,8 @@ impl Editor {
         self.show_notice(format!("Copied {count}"), cx);
     }
 
-    fn copy_image(&mut self, _: &CopyImage, _: &mut Window, cx: &mut Context<Self>) {
-        self.finish_text(cx);
+    fn copy_image(&mut self, _: &CopyImage, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let job = self.job(cx);
         let state = job.state.clone();
         let result = output::copy(job, cx);
@@ -736,7 +801,12 @@ impl Editor {
         .detach();
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            self.paste_text(window, cx);
+            return;
+        }
+        self.settle(window, cx);
         let offset = COPY_OFFSET * self.picture.scale();
         let annotations = cx
             .try_global::<CopiedAnnotations>()
@@ -758,32 +828,45 @@ impl Editor {
         self.set_tool(Tool::Select, cx);
     }
 
-    fn duplicate(&mut self, _: &Duplicate, _: &mut Window, cx: &mut Context<Self>) {
+    fn duplicate(&mut self, _: &Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let offset = COPY_OFFSET * self.picture.scale();
         let selection = std::mem::take(&mut self.selection);
         self.selection = self.document.duplicate(&selection, point(offset, offset));
         cx.notify();
     }
 
-    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            self.change_text(window, cx, TextEdit::delete_backward);
+            return;
+        }
+        self.settle(window, cx);
         let selection = std::mem::take(&mut self.selection);
         self.document.remove(&selection);
         cx.notify();
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_some() {
+            self.change_text(window, cx, TextEdit::select_all);
+            return;
+        }
+        self.settle(window, cx);
         let annotations = &self.document.state().annotations;
         self.selection = annotations.iter().map(|annotation| annotation.id).collect();
         self.set_tool(Tool::Select, cx);
     }
 
-    fn reorder(&mut self, order: Order, cx: &mut Context<Self>) {
+    fn reorder(&mut self, order: Order, window: &Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let selection = self.selection.clone();
         self.document.reorder(&selection, order);
         cx.notify();
     }
 
-    fn nudge(&mut self, action: &Nudge, _: &mut Window, cx: &mut Context<Self>) {
+    fn nudge(&mut self, action: &Nudge, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let offset = point(action.x.into(), action.y.into());
         let selection = self.selection.clone();
         self.document.update(&selection, |annotation| {
@@ -792,20 +875,19 @@ impl Editor {
         cx.notify();
     }
 
-    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         if self.crop.is_some() {
             self.apply_crop(cx);
-        } else {
-            self.finish_text(cx);
         }
     }
 
     /// Ends the current action. Each call ends only one.
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        if self.gesture.take().is_some() {
-            self.document.cancel();
-            self.clean_selection();
-        } else if self.text.is_some() {
+        if self.cancel_gesture(cx) {
+            return;
+        }
+        if self.text.is_some() {
             self.finish_text(cx);
         } else if self.crop.is_some() {
             self.leave_crop(cx);
@@ -823,6 +905,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settle(window, cx);
         self.document
             .edit(|state| state.backdrop = change(state.backdrop));
         self.focus.focus(window, cx);
@@ -842,25 +925,22 @@ impl Editor {
 
     // Files
 
-    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        let file = self.file.clone().unwrap_or_else(|| {
-            let settings = cx.global::<Settings>();
-            let name = output::file_name(&ZonedDateTime::now());
-            output::unused_path(&settings.save_folder(), &name, settings.format.extension())
-        });
-        self.save_to(file, cx).detach();
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
+        self.save_to(None, cx).detach();
     }
 
-    fn save_as(&mut self, _: &SaveAs, _: &mut Window, cx: &mut Context<Self>) {
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
         let extension = cx.global::<Settings>().format.extension();
-        self.save_with_dialog(extension, cx);
+        self.save_with_dialog(extension, window, cx);
     }
 
-    fn save_editable(&mut self, _: &SaveEditable, _: &mut Window, cx: &mut Context<Self>) {
-        self.save_with_dialog(DOCUMENT_EXTENSION, cx);
+    fn save_editable(&mut self, _: &SaveEditable, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_with_dialog(DOCUMENT_EXTENSION, window, cx);
     }
 
-    fn save_with_dialog(&mut self, extension: &str, cx: &mut Context<Self>) {
+    fn save_with_dialog(&mut self, extension: &str, window: &Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
         let folder = cx.global::<Settings>().save_folder();
         let name = format!("{}.{extension}", self.base_name());
         let answer = cx.prompt_for_new_path(&folder, Some(&name));
@@ -872,7 +952,7 @@ impl Editor {
             if file.extension().is_none() {
                 file.set_extension(extension);
             }
-            if let Ok(saving) = editor.update(cx, |editor, cx| editor.save_to(file, cx)) {
+            if let Ok(saving) = editor.update(cx, |editor, cx| editor.save_to(Some(file), cx)) {
                 saving.await;
             }
         })
@@ -891,32 +971,65 @@ impl Editor {
         }
     }
 
-    /// Writes the file and returns whether it was successful.
-    fn save_to(&mut self, file: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
-        self.finish_text(cx);
+    /// Returns the end of the last save and the sender for the end of the next
+    /// one. A drop of the sender is the end.
+    fn queue_save(&mut self) -> (Option<oneshot::Receiver<()>>, oneshot::Sender<()>) {
+        let (end, next) = oneshot::channel();
+        (self.last_save.replace(next), end)
+    }
+
+    /// Writes `file` and returns whether it was successful. Without `file`, the
+    /// document returns to its own file, or it gets a new one.
+    fn save_to(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) -> Task<bool> {
+        let (last, end) = self.queue_save();
+        self.running_saves += 1;
         let job = self.job(cx);
         let state = job.state.clone();
-        let target = file.clone();
-        let result = cx.background_spawn(async move { job.save(&target) });
+        let settings = cx.global::<Settings>();
+        let (folder, format) = (settings.save_folder(), settings.format);
+        let (name, own_file) = (self.base_name(), self.file.clone());
         cx.spawn(async move |editor, cx| {
-            let result = result.await;
+            if let Some(last) = last {
+                // The sender never sends a value.
+                let _ = last.await;
+            }
+            // The last save can have created the file of the document.
+            let file = file.or_else(|| {
+                editor
+                    .read_with(cx, |editor, _| editor.file.clone())
+                    .unwrap_or(own_file)
+            });
+            let result = cx
+                .background_spawn(async move {
+                    match file {
+                        Some(file) => job.save(&file).map(|()| file),
+                        None => job.save_new(&folder, &name, format),
+                    }
+                })
+                .await;
             let is_saved = result.is_ok();
-            let _ = editor.update(cx, |editor, cx| editor.after_save(file, state, result, cx));
+            let _ = editor.update(cx, |editor, cx| {
+                editor.running_saves -= 1;
+                editor.after_save(state, result, cx);
+            });
+            drop(end);
             is_saved
         })
     }
 
     fn after_save(
         &mut self,
-        file: PathBuf,
         state: State,
-        result: Result<(), OutputError>,
+        result: Result<PathBuf, OutputError>,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = result {
-            self.show_error(&error, cx);
-            return;
-        }
+        let file = match result {
+            Ok(file) => file,
+            Err(error) => {
+                self.show_error(&error, cx);
+                return;
+            }
+        };
         self.document.mark_saved(state);
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let notice = if output::is_document(&file) {
@@ -929,50 +1042,78 @@ impl Editor {
         self.file = Some(file);
     }
 
-    /// Asks what to do with unsaved annotations. Returns whether the window can
-    /// close immediately.
-    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.finish_text(cx);
-        if !self.document.is_modified() {
-            return true;
+    /// Returns whether the window can close, and asks what to do with unsaved
+    /// annotations. The window shows only one question.
+    pub fn ask_before_close(&mut self, window: &Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_asking {
+            return Task::ready(false);
         }
+        self.settle(window, cx);
+        if !self.has_unsaved_changes() {
+            return Task::ready(true);
+        }
+        self.is_asking = true;
+        cx.spawn_in(window, async move |editor, cx| {
+            let can_close = Self::ask(&editor, cx).await;
+            let _ = editor.update(cx, |editor, _| editor.is_asking = false);
+            can_close
+        })
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        self.document.is_modified() || self.running_saves > 0
+    }
+
+    async fn ask(editor: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> bool {
         const SAVE: usize = 0;
         const DISCARD: usize = 1;
-        let answers = [
-            PromptButton::ok("Save"),
-            PromptButton::new("Discard"),
-            PromptButton::cancel("Cancel"),
-        ];
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Save the annotated screenshot?",
-            Some("The annotations are lost if you discard them."),
-            &answers,
-            cx,
-        );
-        cx.spawn_in(window, async move |editor, cx| {
-            let can_close = match answer.await {
-                Ok(SAVE) => {
-                    let saving = editor.update(cx, |editor, cx| {
-                        let file = editor.file.clone().unwrap_or_else(|| {
-                            let settings = cx.global::<Settings>();
-                            output::unused_path(
-                                &settings.save_folder(),
-                                &editor.base_name(),
-                                settings.format.extension(),
-                            )
-                        });
-                        editor.save_to(file, cx)
-                    });
-                    match saving {
-                        Ok(saving) => saving.await,
-                        Err(_) => false,
-                    }
-                }
-                Ok(DISCARD) => true,
-                _ => false,
-            };
-            if can_close {
+        // A running save can make the question unnecessary.
+        let last_save = editor.update(cx, |editor, _| editor.queue_save().0);
+        if let Ok(Some(last_save)) = last_save {
+            let _ = last_save.await;
+        }
+        let is_modified = editor.read_with(cx, |editor, _| editor.document.is_modified());
+        if !is_modified.unwrap_or(false) {
+            return true;
+        }
+        let answer = cx.update(|window, cx| {
+            window.activate_window();
+            let answers = [
+                PromptButton::ok("Save"),
+                PromptButton::new("Discard"),
+                PromptButton::cancel("Cancel"),
+            ];
+            window.prompt(
+                PromptLevel::Warning,
+                "Save the annotated screenshot?",
+                Some("The annotations are lost if you discard them."),
+                &answers,
+                cx,
+            )
+        });
+        let Ok(answer) = answer else {
+            return true;
+        };
+        match answer.await {
+            Ok(SAVE) => match editor.update(cx, |editor, cx| editor.save_to(None, cx)) {
+                Ok(saving) => saving.await,
+                Err(_) => false,
+            },
+            Ok(DISCARD) => true,
+            _ => false,
+        }
+    }
+
+    /// Closes the window after the user decided what to do with unsaved
+    /// annotations. Returns whether the window can close immediately.
+    fn request_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.settle(window, cx);
+        if !self.has_unsaved_changes() {
+            return true;
+        }
+        let answer = self.ask_before_close(window, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            if answer.await {
                 let _ = cx.update(|window, _| window.remove_window());
             }
         })
@@ -981,13 +1122,13 @@ impl Editor {
     }
 
     fn close(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_close(window, cx) {
+        if self.request_close(window, cx) {
             window.remove_window();
         }
     }
 
     fn pin(&mut self, _: &Pin, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_text(cx);
+        self.settle(window, cx);
         let job = self.job(cx);
         let display = window.display(cx).map(|display| display.id());
         let image = cx.background_spawn(async move { pin::render_pin(&job) });
@@ -1008,19 +1149,27 @@ impl Editor {
     fn redact_private_text(
         &mut self,
         _: &RedactPrivateText,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(image) = self.start_recognition("Looking for private text…", cx) else {
+        if !self.start_recognition("Looking for private text…", cx) {
             return;
-        };
-        let areas = cx.background_spawn(async move { find_private_areas(image) });
-        cx.spawn(async move |editor, cx| {
+        }
+        let picture = self.picture.clone();
+        // The user can remove the crop later, so the search includes the parts
+        // that are not visible.
+        let areas = cx.background_spawn(async move {
+            find_private_areas(Arc::new(picture.cropped(picture.area())))
+        });
+        cx.spawn_in(window, async move |editor, cx| {
             let areas = areas.await;
-            let _ = editor.update(cx, |editor, cx| {
+            let _ = editor.update_in(cx, |editor, window, cx| {
                 editor.is_working = false;
                 match areas {
-                    Ok(areas) => editor.add_redactions(areas.into_iter().map(|(area, _)| area), cx),
+                    Ok(areas) => {
+                        let areas = areas.into_iter().map(|(area, _)| area).collect();
+                        editor.add_redactions(areas, window, cx);
+                    }
                     Err(error) => editor.show_error(&error, cx),
                 }
             });
@@ -1028,33 +1177,56 @@ impl Editor {
         .detach();
     }
 
-    fn add_redactions(&mut self, areas: impl Iterator<Item = Rect>, cx: &mut Context<Self>) {
-        // Only an opaque cover removes all information.
-        let method = Method::Cover;
+    /// Covers areas with private text. An area that is already covered gets no
+    /// second cover.
+    pub(crate) fn add_redactions(
+        &mut self,
+        areas: Vec<Rect>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle(window, cx);
+        if areas.is_empty() {
+            self.show_notice("Found no private text", cx);
+            return;
+        }
+        let covers: Vec<Rect> = self.document.state().covers().collect();
+        let is_covered = |area: &Rect| {
+            covers
+                .iter()
+                .any(|cover| cover.contains(area.origin) && cover.contains(area.corner()))
+        };
         let style = Style {
             color: PRIVATE_COLOR,
             ..self.new_style(cx)
         };
         self.document.begin();
         let new: Vec<AnnotationId> = areas
-            .map(|area| self.document.add(Shape::Redaction { area, method }, style))
+            .into_iter()
+            .filter(|area| !is_covered(area))
+            .map(|area| {
+                // Only an opaque cover removes all information.
+                let method = Method::Cover;
+                self.document.add(Shape::Redaction { area, method }, style)
+            })
             .collect();
         self.document.commit();
         if new.is_empty() {
-            self.show_notice("Found no private text", cx);
+            self.show_notice("All private text is already redacted", cx);
             return;
         }
         let count = count(new.len(), "item");
-        self.selection = new;
         self.set_tool(Tool::Select, cx);
+        self.selection = new;
         self.show_notice(format!("Redacted {count}. Check the rest of the image"), cx);
     }
 
     fn copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(image) = self.start_recognition("Reading the text…", cx) else {
+        if !self.start_recognition("Reading the text…", cx) {
             return;
-        };
-        let lines = cx.background_spawn(async move { recognize_text(image) });
+        }
+        let image = self.visible_image();
+        let lines = cx.background_spawn(async move { recognize_text(Arc::new(image())) });
         cx.spawn(async move |editor, cx| {
             let lines = lines.await;
             let _ = editor.update(cx, |editor, cx| {
@@ -1071,21 +1243,24 @@ impl Editor {
         .detach();
     }
 
-    /// Returns the visible part of the image, or `None` if a recognition is
-    /// still running.
-    fn start_recognition(
-        &mut self,
-        notice: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<shots_document::Bitmap>> {
+    /// Returns a function that creates the image for the text recognition. It
+    /// contains only what the user shares: no part outside the crop and no
+    /// redacted text.
+    pub(crate) fn visible_image(&self) -> impl FnOnce() -> Bitmap + Send + use<> {
+        let (picture, state) = (self.picture.clone(), self.state().clone());
+        move || state.redacted(&picture, &mut Redactions::new())
+    }
+
+    /// Returns whether a recognition can start. Only one runs at the same time.
+    fn start_recognition(&mut self, notice: &'static str, cx: &mut Context<Self>) -> bool {
         if self.is_working {
-            return None;
+            return false;
         }
         self.is_working = true;
         self.notice = Some(notice.into());
         self.notice_timer = Task::ready(());
         cx.notify();
-        Some(Arc::new(self.picture.cropped(self.picture.area())))
+        true
     }
 
     /// Opens files that the user drops on the window.
@@ -1183,8 +1358,14 @@ impl Render for Editor {
             .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(|this, _: &BringToFront, _, cx| this.reorder(Order::Front, cx)))
-            .on_action(cx.listener(|this, _: &SendToBack, _, cx| this.reorder(Order::Back, cx)))
+            .on_action(cx.listener(|this, _: &BringToFront, window, cx| {
+                this.reorder(Order::Front, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &SendToBack, window, cx| {
+                    this.reorder(Order::Back, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::nudge))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
@@ -1206,7 +1387,7 @@ impl Render for Editor {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.tool_rail(&theme, cx))
+                    .child(self.tool_rail(&theme))
                     .child(
                         div()
                             .id("canvas")

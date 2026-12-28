@@ -8,6 +8,7 @@ use crate::{
     capture, open_clipboard,
     settings::{CaptureKind, Choice as _, Settings},
     ui::{editor::Editor, preferences, toast},
+    windows,
 };
 
 /// The icon of macOS for the menu bar.
@@ -66,7 +67,7 @@ impl Command {
                 Editor::open_with_dialog(cx);
             }
             Self::ShowSettings => preferences::show(cx),
-            Self::Quit => cx.quit(),
+            Self::Quit => windows::quit(cx),
         }
     }
 }

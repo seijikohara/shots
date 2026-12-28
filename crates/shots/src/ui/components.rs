@@ -38,11 +38,11 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// that every window has.
 ///
 /// The commands work only if this element or an element inside it has the
-/// keyboard focus.
+/// keyboard focus. Each window adds its own handler of [`CloseWindow`], because
+/// an element runs only its first handler of a command.
 pub fn window_root(theme: &Theme) -> Div {
     div()
         .key_context(WINDOW_CONTEXT)
-        .on_action(|_: &CloseWindow, window, _| window.remove_window())
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
         .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
@@ -52,6 +52,11 @@ pub fn window_root(theme: &Theme) -> Div {
         .text_color(theme.text)
         .text_size(TEXT_SIZE)
         .line_height(relative(1.4))
+}
+
+/// Closes a window that has nothing to save.
+pub fn close_window(_: &CloseWindow, window: &mut Window, _: &mut App) {
+    window.remove_window();
 }
 
 /// Draws an icon in one color.

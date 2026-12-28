@@ -1,7 +1,7 @@
 //! The controls around the image.
 
 use gpui::{
-    AnyElement, App, Context, Hsla, IntoElement, MouseButton, Role, SharedString, Toggled, Window,
+    AnyElement, Context, Hsla, IntoElement, MouseButton, Role, SharedString, Toggled, Window,
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use shots_document::{
@@ -205,7 +205,7 @@ impl Editor {
 
     /// Returns the controls for the selection, or for the current tool.
     fn style_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let tool = Self::tool(cx);
+        let tool = self.tool;
         match tool {
             Tool::Crop => return self.crop_controls(theme, cx),
             Tool::Backdrop if self.selection.is_empty() => {
@@ -603,8 +603,8 @@ impl Editor {
         elements
     }
 
-    pub(super) fn tool_rail(&self, theme: &Theme, cx: &App) -> impl IntoElement + use<> {
-        let current = Self::tool(cx);
+    pub(super) fn tool_rail(&self, theme: &Theme) -> impl IntoElement + use<> {
+        let current = self.tool;
         div()
             .id("tools")
             .role(Role::Toolbar)
@@ -726,21 +726,18 @@ impl Editor {
             .child("Drag image")
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.finish_text(cx);
+                cx.listener(|this, _, window, cx| {
+                    this.settle(window, cx);
                     let format = cx.global::<Settings>().format;
                     this.drag_file = Some(DragFile::create(this.job(cx), format, cx));
                 }),
             )
             .on_drag(DraggedImage, |_, _, _, cx| cx.new(|_| DragPreview))
             .external_drag_payload(move |_: &DraggedImage, _, cx| {
+                // The annotations stay unsaved, because the other app can refuse
+                // the file.
                 let file = editor
-                    .update(cx, |this, _| {
-                        let file = this.drag_file.take()?.wait()?;
-                        let state = this.document.state().clone();
-                        this.document.mark_saved(state);
-                        Some(file)
-                    })
+                    .update(cx, |this, _| this.drag_file.take()?.wait())
                     .ok()??;
                 Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(
                     [(file, false)],

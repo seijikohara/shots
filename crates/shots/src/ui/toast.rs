@@ -60,7 +60,10 @@ pub fn show_error(error: &(impl Display + ?Sized), cx: &mut App) {
 pub fn show_shortcut_hint(cx: &mut App) {
     let shortcut = cx.global::<Settings>().shortcut(CaptureKind::Area);
     let message = match shortcut {
-        Some(shortcut) => format!("Shots is ready. Press {shortcut} to take a screenshot"),
+        Some(shortcut) => format!(
+            "Shots is ready. Press {} to take a screenshot",
+            shortcut.label()
+        ),
         None => "Shots is ready. Use the icon in the menu bar to take a screenshot".to_owned(),
     };
     show(message, cx);

@@ -14,7 +14,9 @@ use crate::{
         change,
     },
     theme::{ActiveTheme as _, Theme, follow_appearance},
-    ui::components::{BUILD, Button, VERSION, control, radio_group, tooltip, window_root},
+    ui::components::{
+        BUILD, Button, VERSION, close_window, control, radio_group, tooltip, window_root,
+    },
     windows,
 };
 
@@ -28,7 +30,7 @@ pub struct Preferences {
     recording: Option<CaptureKind>,
     starts_at_login: bool,
     error: Option<SharedString>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// Shows the window with the settings.
@@ -48,6 +50,12 @@ impl Preferences {
             _subscriptions: [
                 follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
+                // The shortcuts must work in the other apps.
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.stop_recording(cx);
+                    }
+                }),
                 // The shortcuts must work again after the window closes.
                 cx.on_release(|this, cx| {
                     if this.recording.is_some() {
@@ -130,7 +138,7 @@ impl Preferences {
         let is_recording = self.recording == Some(kind);
         let text = match (is_recording, settings.shortcut(kind)) {
             (true, _) => "Press the keys".to_owned(),
-            (false, Some(shortcut)) => shortcut.to_string(),
+            (false, Some(shortcut)) => shortcut.label(),
             (false, None) => "None".to_owned(),
         };
         let field = control(kind.label(), gpui::Role::Button, kind.label(), theme)
@@ -224,6 +232,7 @@ impl Render for Preferences {
         };
         window_root(&theme)
             .track_focus(&self.focus)
+            .on_action(close_window)
             .capture_key_down(cx.listener(Self::on_key_down))
             .flex()
             .flex_col()

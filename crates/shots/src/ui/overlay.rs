@@ -263,19 +263,23 @@ pub fn open(screens: Vec<Screen>, purpose: Purpose, cx: &mut App) {
                 Err(error) => log::error!("Cannot cover the display {display}: {error}"),
             }
         }
-        if native_windows.is_empty() {
-            cx.update(|cx| {
-                close(&selection, cx);
-                capture::cancel(cx);
-                toast::show_error("The selection is not available", cx);
-            });
-            return;
-        }
-        for (display, window) in native_windows {
-            window.cover_display(display);
+        let covered = native_windows
+            .iter()
+            .filter(|(display, window)| window.cover_display(*display))
+            .count();
+        // The user can disconnect a display after the capture. Without a visible
+        // window, nothing could end the selection.
+        if covered == 0 {
+            cx.update(|cx| fail(&selection, cx));
         }
     })
     .detach();
+}
+
+fn fail(selection: &Entity<Selection>, cx: &mut App) {
+    close(selection, cx);
+    capture::cancel(cx);
+    toast::show_error("The selection is not available", cx);
 }
 
 /// Closes the windows of all displays and releases the pictures.

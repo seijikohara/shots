@@ -2,11 +2,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, AppContext as _, BackgroundExecutor, FutureExt as _, Global, Task};
 use jiff::ZonedDateTime;
 use shots_document::{Pixels as _, Rect, State};
 use shots_macos::{
-    Screen, capture_screens, capture_window, has_screen_access, play_capture_sound,
+    Error, Screen, capture_screens, capture_window, has_screen_access, play_capture_sound,
     pointer_position, recognize_text,
 };
 
@@ -22,6 +22,9 @@ use crate::{
     windows,
 };
 
+/// The longest time that macOS needs for a picture. Without a limit, a missing
+/// answer would prevent all later captures.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The time that macOS needs to remove a closed window from the display.
 const WINDOW_CLOSE_TIME: Duration = Duration::from_millis(60);
 
@@ -70,7 +73,7 @@ pub fn start(kind: CaptureKind, cx: &mut App) {
         if has_toast {
             cx.background_executor().timer(WINDOW_CLOSE_TIME).await;
         }
-        let screens = capture_screens().await;
+        let screens = with_timeout(capture_screens(), cx.background_executor()).await;
         cx.update(|cx| match screens {
             // macOS reports no display while the screen is locked.
             Ok(screens) if screens.is_empty() => {
@@ -85,6 +88,23 @@ pub fn start(kind: CaptureKind, cx: &mut App) {
         });
     })
     .detach();
+}
+
+async fn with_timeout<T>(
+    capture: impl Future<Output = Result<T, Error>>,
+    executor: &BackgroundExecutor,
+) -> Result<T, Error> {
+    let capture = std::pin::pin!(capture);
+    capture
+        .with_timeout(CAPTURE_TIMEOUT, executor)
+        .await
+        .unwrap_or_else(|_| Err(Error::Capture("macOS did not answer".into())))
+}
+
+/// Returns whether the app takes a picture or the user selects a part of it.
+pub fn is_active(cx: &App) -> bool {
+    cx.try_global::<Progress>()
+        .is_some_and(|progress| matches!(progress.stage, Stage::Active))
 }
 
 /// Starts the selection of an area after a countdown. The user can open a menu
@@ -127,10 +147,14 @@ fn continue_with(kind: CaptureKind, screens: Vec<Screen>, cx: &mut App) {
                 overlay::open(screens, Purpose::Image, cx);
                 return;
             };
-            let is_connected = screens
-                .iter()
-                .any(|screen| screen.display.id == last.display);
-            if !is_connected {
+            // The user can disconnect the display or change its resolution.
+            let is_available = screens.iter().any(|screen| {
+                let area = screen.capture.image.area();
+                screen.display.id == last.display
+                    && area.contains(last.area.origin)
+                    && area.contains(last.area.corner())
+            });
+            if !is_available {
                 overlay::open(screens, Purpose::Image, cx);
                 return;
             }
@@ -168,7 +192,7 @@ pub fn select(purpose: Purpose, target: Target, display: u32, picture: Picture, 
         (Purpose::Image, Target::Area(area)) => deliver(picture.part(area), cx),
         (Purpose::Image, Target::Window { id, area }) => {
             cx.spawn(async move |cx| {
-                let window = capture_window(id).await;
+                let window = with_timeout(capture_window(id), cx.background_executor()).await;
                 cx.update(|cx| {
                     let picture = window.map_or_else(
                         |error| {
@@ -218,14 +242,12 @@ fn deliver(picture: Picture, cx: &mut App) {
         }
         AfterCapture::Save => {
             let name = output::file_name(&ZonedDateTime::now());
-            let extension = settings.format.extension();
-            let file = output::unused_path(&settings.save_folder(), &name, extension);
-            let (job, target) = (job(), file.clone());
-            let result = cx.background_spawn(async move { job.save(&target) });
+            let (job, folder, format) = (job(), settings.save_folder(), settings.format);
+            let result = cx.background_spawn(async move { job.save_new(&folder, &name, format) });
             cx.spawn(async move |cx| {
                 let result = result.await;
                 cx.update(|cx| match result {
-                    Ok(()) => toast::show_file(file, cx),
+                    Ok(file) => toast::show_file(file, cx),
                     Err(error) => toast::show_error(&error, cx),
                 });
             })

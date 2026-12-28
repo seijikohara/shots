@@ -24,9 +24,11 @@ pub mod windows;
 use std::path::PathBuf;
 
 use futures_channel::mpsc;
-use gpui::{App, AppContext as _, ClipboardEntry, QuitMode};
+use gpui::{Action, App, AppContext as _, ClipboardEntry, QuitMode};
 use shots_document::State;
-use shots_macos::{decode, file_from_url, has_screen_access, show_earlier_instance};
+use shots_macos::{
+    decode, file_from_url, has_screen_access, protect_unsaved_windows, show_earlier_instance,
+};
 
 use crate::{
     actions::{
@@ -47,6 +49,11 @@ pub fn run() {
         return;
     }
     let (sender, mut urls) = mpsc::unbounded();
+    let (quit_sender, mut quit_requests) = mpsc::unbounded();
+    // The receiver exists until the app quits.
+    if !protect_unsaved_windows(move || drop(quit_sender.unbounded_send(()))) {
+        log::warn!("The Dock can quit the app without a question");
+    }
     let app = gpui_platform::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit);
@@ -55,7 +62,7 @@ pub fn run() {
         let _ = sender.unbounded_send(urls);
     });
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if !windows::has_normal_window(cx) {
             preferences::show(cx);
         }
     });
@@ -74,6 +81,15 @@ pub fn run() {
             }
         })
         .detach();
+        cx.spawn(async move |cx| {
+            while quit_requests.recv().await.is_ok() {
+                cx.update(|cx| {
+                    cx.activate(true);
+                    windows::quit(cx);
+                });
+            }
+        })
+        .detach();
         if has_screen_access() {
             toast::show_shortcut_hint(cx);
         } else {
@@ -88,10 +104,20 @@ fn handle_commands_of_every_window(cx: &mut App) {
     cx.on_action(|_: &CaptureDisplay, cx| capture::start(CaptureKind::Display, cx));
     cx.on_action(|_: &CaptureLastArea, cx| capture::start(CaptureKind::LastArea, cx));
     cx.on_action(|_: &CaptureText, cx| capture::start(CaptureKind::Text, cx));
-    cx.on_action(|_: &OpenImage, cx| Editor::open_with_dialog(cx));
-    cx.on_action(|_: &NewFromClipboard, cx| open_clipboard(cx));
-    cx.on_action(|_: &ShowSettings, cx| preferences::show(cx));
-    cx.on_action(|_: &About, cx| preferences::show(cx));
+    on_action_outside_capture(cx, |_: &OpenImage, cx| Editor::open_with_dialog(cx));
+    on_action_outside_capture(cx, |_: &NewFromClipboard, cx| open_clipboard(cx));
+    on_action_outside_capture(cx, |_: &ShowSettings, cx| preferences::show(cx));
+    on_action_outside_capture(cx, |_: &About, cx| preferences::show(cx));
+}
+
+/// Handles a command that opens a window. The selection of a screenshot would
+/// cover the window.
+fn on_action_outside_capture<A: Action>(cx: &mut App, handler: impl Fn(&A, &mut App) + 'static) {
+    cx.on_action(move |action: &A, cx| {
+        if !capture::is_active(cx) {
+            handler(action, cx);
+        }
+    });
 }
 
 /// Opens an image or a document in a new editor.

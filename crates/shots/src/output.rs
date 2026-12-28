@@ -1,9 +1,13 @@
 //! Creates files and clipboard contents from a document.
 
 use std::{
+    fs::File,
     io,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -107,6 +111,40 @@ impl Job {
         write_atomically(file, &content)?;
         Ok(())
     }
+
+    /// Writes an image to a new file in `folder` and returns its path. The file
+    /// never replaces another one.
+    pub fn save_new(
+        &self,
+        folder: &Path,
+        name: &str,
+        format: FileFormat,
+    ) -> Result<PathBuf, OutputError> {
+        let content = self.image_file(format)?;
+        let file = create_new_file(folder, name, format.extension())?;
+        write_atomically(&file, &content).inspect_err(|_| {
+            // The first error is more important than the empty file.
+            let _ = std::fs::remove_file(&file);
+        })?;
+        Ok(file)
+    }
+}
+
+/// Creates an empty file with an unused name. Two screenshots in the same second
+/// therefore get different names.
+fn create_new_file(folder: &Path, name: &str, extension: &str) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
+    let mut file = folder.join(format!("{name}.{extension}"));
+    let mut number = 1;
+    loop {
+        match File::create_new(&file) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                file = folder.join(format!("{name} {number}.{extension}"));
+            }
+            result => return result.map(|_| file),
+        }
+    }
 }
 
 /// Returns whether the file is an editable document. Such a file contains the
@@ -118,10 +156,13 @@ pub fn is_document(file: &Path) -> bool {
 
 /// Replaces a file. A failure does not damage the old file.
 fn write_atomically(file: &Path, content: &[u8]) -> io::Result<()> {
+    /// Two threads can write the same file.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let folder = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)?;
     let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(".partial");
+    let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+    name.push(format!(".{}-{number}.partial", std::process::id()));
     let partial = folder.join(name);
     std::fs::write(&partial, content)
         .and_then(|()| std::fs::rename(&partial, file))
@@ -147,15 +188,6 @@ pub fn load(file: &Path) -> Result<(Picture, State), OutputError> {
 /// of macOS.
 pub fn file_name(now: &ZonedDateTime) -> String {
     format!("Shots {}", now.strftime("%Y-%m-%d at %H.%M.%S"))
-}
-
-/// Returns a path in `folder` that does not exist.
-pub fn unused_path(folder: &Path, name: &str, extension: &str) -> PathBuf {
-    let first = folder.join(format!("{name}.{extension}"));
-    std::iter::once(first)
-        .chain((2..).map(|number| folder.join(format!("{name} {number}.{extension}"))))
-        .find(|path| !path.exists())
-        .unwrap_or_default()
 }
 
 /// Copies the image to the clipboard.
@@ -204,15 +236,7 @@ impl DragFile {
 }
 
 fn write_drag_file(job: &Job, format: FileFormat) -> Result<PathBuf, OutputError> {
-    let folder = drag_folder();
-    std::fs::create_dir_all(&folder)?;
-    let file = unused_path(
-        &folder,
-        &file_name(&ZonedDateTime::now()),
-        format.extension(),
-    );
-    job.save(&file)?;
-    Ok(file)
+    job.save_new(&drag_folder(), &file_name(&ZonedDateTime::now()), format)
 }
 
 fn drag_folder() -> PathBuf {
@@ -320,9 +344,35 @@ mod tests {
     #[test]
     fn a_new_file_never_replaces_another_one() {
         let folder = folder("names");
-        assert_eq!(unused_path(&folder, "a", "png"), folder.join("a.png"));
-        std::fs::write(folder.join("a.png"), "").unwrap();
-        assert_eq!(unused_path(&folder, "a", "png"), folder.join("a 2.png"));
+        let job = job(Resolution::Full);
+        let mut files: Vec<PathBuf> = std::thread::scope(|scope| {
+            let save = || job.save_new(&folder, "a", FileFormat::Png).unwrap();
+            let threads: Vec<_> = (0..3).map(|_| scope.spawn(save)).collect();
+            let results = threads.into_iter().map(|thread| thread.join().unwrap());
+            results.collect()
+        });
+        files.sort();
+        let names = ["a 2.png", "a 3.png", "a.png"];
+        assert_eq!(files, names.map(|name| folder.join(name)));
+        for file in files {
+            assert!(load(&file).is_ok(), "{}", file.display());
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn several_threads_can_replace_the_same_file() {
+        let folder = folder("replace");
+        let file = folder.join("a.png");
+        let job = job(Resolution::Full);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| (0..10).for_each(|_| job.save(&file).unwrap()));
+            }
+        });
+        assert!(load(&file).is_ok());
+        let names = std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(names, 1, "no temporary file stays");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

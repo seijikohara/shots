@@ -5,6 +5,8 @@ use gpui::{
 };
 use shots_document::Tool;
 
+use crate::windows;
+
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "Shots";
 /// The key context of the editor.
@@ -167,7 +169,7 @@ pub const TOOLS: [(Tool, &str, &str); 14] = [
 
 /// Registers the key bindings and the commands that work without a window.
 pub fn init(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| windows::quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());

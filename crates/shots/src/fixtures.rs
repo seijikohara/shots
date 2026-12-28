@@ -68,6 +68,9 @@ const ORDERS: [[&str; 5]; 6] = [
 ];
 /// The horizontal positions of the columns.
 const COLUMNS: [f32; 5] = [212., 280., 420., 600., 800.];
+/// The top of the first row and the height of each row.
+const FIRST_ROW: f32 = 304.;
+const ROW_HEIGHT: f32 = 44.;
 /// The orders for each day of a week.
 const WEEK: [f32; 7] = [42., 58., 37., 71., 64., 96., 83.];
 
@@ -159,7 +162,7 @@ fn draw_shop(drawing: &mut Drawing, x: f32, y: f32) {
         drawing.text(x + left, y + 282., 11., MUTED, title);
     }
     for (row, order) in ORDERS.into_iter().enumerate() {
-        let top = 304. + 44. * row as f32;
+        let top = FIRST_ROW + ROW_HEIGHT * row as f32;
         drawing.fill(area(212., top, 696., 1.), 0., LINE);
         for (left, text) in COLUMNS.into_iter().zip(order) {
             drawing.text(x + left, y + top + 13., 13., INK, text);
@@ -184,14 +187,21 @@ pub fn annotations() -> State {
         outlined: true,
     };
     let at = |x: f32, y: f32| -> Point { point(x * SCALE, y * SCALE) };
-    let shapes = [
+    // Each cover hides one card number.
+    let covers = (0..ORDERS.len()).map(|row| {
+        let top = FIRST_ROW + ROW_HEIGHT * row as f32;
         (
             Shape::Redaction {
-                area: scaled(rect(594., 302., 160., 262.)),
-                method: Method::Pixelate,
+                area: scaled(rect(596., top + 11., 156., 22.)),
+                method: Method::Cover,
             },
-            style,
-        ),
+            Style {
+                color: INK,
+                ..style
+            },
+        )
+    });
+    let shapes = [
         (
             Shape::Highlighter {
                 points: vec![at(282., 414.), at(360., 414.)],
@@ -246,8 +256,8 @@ pub fn annotations() -> State {
         ),
     ];
     State {
-        annotations: shapes
-            .into_iter()
+        annotations: covers
+            .chain(shapes)
             .zip(1..)
             .map(|((shape, style), id)| {
                 Arc::new(Annotation {

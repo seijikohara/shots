@@ -38,18 +38,19 @@ impl Editor {
         cx.notify();
     }
 
-    /// Ends the change of a text. An empty text disappears.
-    pub(super) fn finish_text(&mut self, cx: &mut Context<Self>) {
+    /// Ends the change of a text. An empty text disappears. Returns whether the
+    /// change became a step of the history.
+    pub(super) fn finish_text(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((id, edit)) = self.text.take() else {
-            return;
+            return false;
         };
         if edit.text().trim().is_empty() {
             self.document.remove(&[id]);
         } else {
             self.selection = vec![id];
         }
-        self.document.commit();
         cx.notify();
+        self.document.commit()
     }
 
     /// Returns the current text with its layout.
@@ -102,7 +103,7 @@ impl Editor {
     }
 
     /// Changes the text and the annotation.
-    fn change_text(
+    pub(super) fn change_text(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -139,7 +140,13 @@ impl Editor {
         cx.notify();
     }
 
-    fn copy_selected_text(&self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.change_text(window, cx, |edit| edit.insert(&text));
+        }
+    }
+
+    pub(super) fn copy_selected_text(&self, cx: &mut Context<Self>) -> bool {
         let Some((_, edit)) = &self.text else {
             return false;
         };
@@ -186,9 +193,7 @@ impl Editor {
             this.change_text(window, cx, TextEdit::select_all);
         }))
         .on_action(cx.listener(|this, _: &PasteText, window, cx| {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                this.change_text(window, cx, |edit| edit.insert(&text));
-            }
+            this.paste_text(window, cx);
         }))
         .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
             this.copy_selected_text(cx);

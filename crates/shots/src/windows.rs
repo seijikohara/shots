@@ -7,7 +7,7 @@ use gpui::{
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use shots_document::State;
-use shots_macos::pointer_display;
+use shots_macos::{allow_quit, pointer_display};
 
 use crate::{
     picture::Picture,
@@ -169,17 +169,60 @@ pub fn follow_open_windows(cx: &mut App) {
         .detach();
 }
 
-fn update_activation_policy(cx: &mut App) {
-    let has_normal_window = cx.windows().iter().any(|window| {
+/// Returns whether the app has a window with a title bar. A message, a pinned
+/// image, and a selection are not such windows.
+pub fn has_normal_window(cx: &App) -> bool {
+    cx.windows().iter().any(|window| {
         window.downcast::<Editor>().is_some()
             || window.downcast::<Preferences>().is_some()
             || window.downcast::<Permission>().is_some()
-    });
-    cx.set_activation_policy(if has_normal_window {
+    })
+}
+
+fn update_activation_policy(cx: &mut App) {
+    cx.set_activation_policy(if has_normal_window(cx) {
         ActivationPolicy::Regular
     } else {
         ActivationPolicy::Accessory
     });
+}
+
+/// Quits the app after the user decided what to do with unsaved annotations.
+pub fn quit(cx: &mut App) {
+    leave(cx, |cx| cx.quit());
+}
+
+/// Starts the app again after the user decided what to do with unsaved
+/// annotations.
+pub fn restart(cx: &mut App) {
+    leave(cx, App::restart);
+}
+
+/// Asks in each editor with unsaved annotations, and calls `end` afterwards.
+/// All windows stay open if the user cancels.
+fn leave(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
+    let editors: Vec<WindowHandle<Editor>> = cx
+        .windows()
+        .iter()
+        .filter_map(|window| window.downcast::<Editor>())
+        .collect();
+    cx.spawn(async move |cx| {
+        for editor in editors {
+            // The user can close the window during the question of another one.
+            let answer =
+                editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
+            if let Ok(answer) = answer
+                && !answer.await
+            {
+                return;
+            }
+        }
+        cx.update(|cx| {
+            allow_quit();
+            end(cx);
+        });
+    })
+    .detach();
 }
 
 /// Closes a window. The window can already be closed.
