@@ -1,0 +1,43 @@
+//! The model of an annotated screenshot.
+//!
+//! This crate contains no user interface and no calls to the operating system,
+//! so every part of it is easy to test.
+//!
+//! # Overview
+//!
+//! A [`Document`] contains the annotations of a screenshot and the history of
+//! the changes. It does not contain the pixels, which can be large. The caller
+//! owns them and implements [`Pixels`].
+//!
+//! [`draw`] converts an [`Annotation`] to simple [`Item`]s. The window and the
+//! exported image draw the same items.
+
+#![forbid(unsafe_code)]
+
+mod annotation;
+mod backdrop;
+mod bitmap;
+mod color;
+mod document;
+mod file;
+mod geometry;
+mod path;
+mod redaction;
+mod scene;
+mod sensitive;
+mod text;
+mod tool;
+
+pub use annotation::{Annotation, AnnotationId, Handle, Shape, Stamp, Style};
+pub use backdrop::{Backdrop, Fill, Layer, frame};
+pub use bitmap::{BYTES_PER_PIXEL, Bitmap, Pixels};
+pub use color::{Color, ParseColorError};
+pub use document::{Document, Order, Redactions, State};
+pub use file::{Contents, ReadError, read_file, write_file};
+pub use geometry::{Point, Rect, Size, point, rect, size, snap_to_45_degrees, snap_to_square};
+pub use path::{Path, Segment};
+pub use redaction::{Method, blur, pixelate};
+pub use scene::{Item, bounds, dimming, draw};
+pub use sensitive::{SensitiveKind, find_sensitive};
+pub use text::{TextLayout, TextLine, TextShaper};
+pub use tool::{Tool, ToolOptions};

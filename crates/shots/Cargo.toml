@@ -1,0 +1,16 @@
+[package]
+name = "shots"
+description = "A screenshot and annotation app for Macs with Apple silicon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+shots_document.workspace = true
+shots_macos.workspace = true
