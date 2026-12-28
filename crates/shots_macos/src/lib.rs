@@ -25,9 +25,9 @@ pub use recognition::{TextLine, find_private_areas, recognize_text};
 pub use render::render;
 pub use status_item::{MenuEntry, StatusItem};
 pub use system::{
-    has_screen_access, open_file, open_screen_access_settings, play_capture_sound,
+    file_from_url, has_screen_access, open_screen_access_settings, play_capture_sound,
     pointer_position, request_screen_access, reveal_in_finder, set_starts_at_login,
-    starts_at_login,
+    show_earlier_instance, starts_at_login,
 };
 pub use text::CoreTextShaper;
-pub use window::{cover_display, float_above_windows};
+pub use window::{NativeWindow, pointer_display};

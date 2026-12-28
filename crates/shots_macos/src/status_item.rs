@@ -107,6 +107,13 @@ impl StatusItem {
         self.item.setMenu(Some(&menu));
     }
 
+    /// Shows a text next to the icon. An empty text removes it.
+    pub fn set_title(&self, title: &str) {
+        if let Some(button) = self.item.button(self.main_thread) {
+            button.setTitle(&NSString::from_str(title));
+        }
+    }
+
     fn menu_item(&self, entry: &MenuEntry) -> Retained<NSMenuItem> {
         let MenuEntry::Command {
             title,

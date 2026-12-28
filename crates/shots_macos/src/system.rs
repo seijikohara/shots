@@ -1,11 +1,14 @@
 //! Small functions of macOS.
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use objc2::{AnyThread as _, MainThreadMarker};
-use objc2_app_kit::{NSEvent, NSScreen, NSSound, NSWorkspace};
+use objc2_app_kit::{NSEvent, NSRunningApplication, NSScreen, NSSound, NSWorkspace};
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSComparisonResult, NSString, NSURL};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use shots_document::{Point, point};
 
@@ -36,9 +39,49 @@ pub fn open_screen_access_settings() {
     }
 }
 
-/// Opens a file with its default app. Returns whether macOS found an app.
-pub fn open_file(file: &Path) -> bool {
-    NSWorkspace::sharedWorkspace().openURL(&file_url(file))
+/// Returns the path of a URL that starts with `file:`.
+pub fn file_from_url(url: &str) -> Option<PathBuf> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))?;
+    let path = url.isFileURL().then(|| url.path())??;
+    Some(PathBuf::from(path.to_string()))
+}
+
+/// Shows the instance of the app that started before this process.
+///
+/// Returns whether such an instance exists. The caller must then quit, because
+/// two instances cannot use the same shortcuts. An executable outside an app
+/// bundle has no identifier and always returns `false`, so developers can run it
+/// next to the installed app.
+pub fn show_earlier_instance() -> bool {
+    let Some(identifier) = NSBundle::mainBundle().bundleIdentifier() else {
+        return false;
+    };
+    let own = NSRunningApplication::currentApplication();
+    let is_earlier = |app: &NSRunningApplication| match (app.launchDate(), own.launchDate()) {
+        (Some(launch), Some(own_launch)) => {
+            launch.compare(&own_launch) == NSComparisonResult::Ascending
+        }
+        _ => app.processIdentifier() < own.processIdentifier(),
+    };
+    let earlier = NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
+        .iter()
+        .find(|app| app.processIdentifier() != own.processIdentifier() && is_earlier(app));
+    let Some(earlier) = earlier else {
+        return false;
+    };
+    // macOS tells a running app to show a window when the user opens it again.
+    // `NSWorkspace` would open this process instead of the earlier one if both
+    // use the same bundle. The command opens the bundle after this process ends.
+    let bundle = earlier.bundleURL().and_then(|url| url.path());
+    let result = bundle.map(|bundle| {
+        Command::new("/usr/bin/open")
+            .arg(bundle.to_string())
+            .spawn()
+    });
+    if let Some(Err(error)) = result {
+        log::warn!("Cannot show the running app: {error}");
+    }
+    true
 }
 
 /// Selects a file in the Finder.
@@ -107,6 +150,20 @@ pub fn set_starts_at_login(is_enabled: bool) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_url_becomes_a_path() {
+        assert_eq!(
+            file_from_url("file:///Users/me/My%20image.png"),
+            Some(PathBuf::from("/Users/me/My image.png"))
+        );
+        assert_eq!(file_from_url("https://example.com/image.png"), None);
+    }
+
+    #[test]
+    fn an_executable_outside_a_bundle_has_no_earlier_instance() {
+        assert!(!show_earlier_instance());
+    }
 
     #[test]
     fn the_capture_sound_exists() {

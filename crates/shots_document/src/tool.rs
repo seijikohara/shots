@@ -39,6 +39,8 @@ pub enum Tool {
     Spotlight,
     /// Hides an area.
     Redact,
+    /// Changes the area around the image. The pointer selects annotations.
+    Backdrop,
 }
 
 /// The settings that apply only to some tools.
@@ -59,7 +61,7 @@ impl Tool {
         let (start, end) = (position, position);
         let area = Rect::from_corners(position, position);
         Some(match self {
-            Self::Select | Self::Crop => return None,
+            Self::Select | Self::Crop | Self::Backdrop => return None,
             Self::Arrow => Shape::Arrow {
                 start,
                 end,
@@ -217,7 +219,7 @@ mod tests {
 
     #[test]
     fn some_tools_create_nothing() {
-        for tool in [Tool::Select, Tool::Crop] {
+        for tool in [Tool::Select, Tool::Crop, Tool::Backdrop] {
             assert_eq!(tool.shape_at(Point::ZERO, ToolOptions::default(), 1), None);
         }
     }

@@ -11,6 +11,34 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["runtime-shaders"]
+# Compiles the Metal shaders when the app starts. Without this feature, the build
+# compiles them and requires the full Xcode installation.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+# Exposes synthetic screenshots to the examples.
+fixtures = []
+
 [dependencies]
+env_logger.workspace = true
+futures-channel.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+image.workspace = true
+jiff.workspace = true
+log.workspace = true
 shots_document.workspace = true
 shots_macos.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image = { workspace = true, features = ["png"] }
+
+[[example]]
+name = "screenshots"
+required-features = ["fixtures"]

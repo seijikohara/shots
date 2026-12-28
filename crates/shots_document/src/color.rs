@@ -1,5 +1,7 @@
 //! Colors in the sRGB color space.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// A color with straight, not premultiplied, alpha.
@@ -85,19 +87,25 @@ impl Color {
     }
 }
 
-impl From<Color> for String {
-    fn from(color: Color) -> Self {
-        let Color {
+impl fmt::Display for Color {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
             red,
             green,
             blue,
             alpha,
-        } = color;
-        if alpha == 255 {
-            format!("#{red:02X}{green:02X}{blue:02X}")
-        } else {
-            format!("#{red:02X}{green:02X}{blue:02X}{alpha:02X}")
+        } = self;
+        write!(formatter, "#{red:02X}{green:02X}{blue:02X}")?;
+        if *alpha == u8::MAX {
+            return Ok(());
         }
+        write!(formatter, "{alpha:02X}")
+    }
+}
+
+impl From<Color> for String {
+    fn from(color: Color) -> Self {
+        color.to_string()
     }
 }
 
