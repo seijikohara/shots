@@ -93,13 +93,13 @@ impl Job {
 
     /// Writes the document to `file`. The extension selects the format.
     pub fn save(&self, file: &Path) -> Result<(), OutputError> {
-        let extension = file
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let content = if extension.eq_ignore_ascii_case(DOCUMENT_EXTENSION) {
+        let content = if is_document(file) {
             self.document_file()?
         } else {
+            let extension = file
+                .extension()
+                .map(|extension| extension.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let format = FileFormat::from_extension(&extension)
                 .ok_or(OutputError::UnknownExtension(extension))?;
             self.image_file(format)?
@@ -107,6 +107,13 @@ impl Job {
         write_atomically(file, &content)?;
         Ok(())
     }
+}
+
+/// Returns whether the file is an editable document. Such a file contains the
+/// original image.
+pub fn is_document(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(DOCUMENT_EXTENSION))
 }
 
 /// Replaces a file. A failure does not damage the old file.
@@ -127,10 +134,7 @@ fn write_atomically(file: &Path, content: &[u8]) -> io::Result<()> {
 /// Reads an image or a document.
 pub fn load(file: &Path) -> Result<(Picture, State), OutputError> {
     let content = std::fs::read(file)?;
-    let is_document = file
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case(DOCUMENT_EXTENSION));
-    if is_document {
+    if is_document(file) {
         let (contents, png) = read_file(&content)?;
         let (bitmap, _) = decode(png)?;
         return Ok((Picture::new(bitmap, contents.scale), contents.state));

@@ -17,14 +17,15 @@ use crate::{
     windows,
 };
 
-const SIZE: gpui::Size<gpui::Pixels> = size(px(460.), px(300.));
+const SIZE: gpui::Size<gpui::Pixels> = size(px(460.), px(330.));
 /// The time between two checks of the permission.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The steps for the user.
 const STEPS: [&str; 3] = [
     "Open the System Settings with the button below.",
-    "Turn on Shots under Screen & System Audio Recording.",
+    "Turn on Shots under Screen & System Audio Recording. \
+     If Shots is already on, first remove it from the list. An update causes this state.",
     "Restart Shots. macOS applies the permission after a restart.",
 ];
 

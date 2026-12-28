@@ -172,10 +172,7 @@ impl Editor {
         window.set_window_title(&name);
         // Only a document returns to the same file. An image would lose its
         // original pixels.
-        let file = file.filter(|file| {
-            file.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case(DOCUMENT_EXTENSION))
-        });
+        let file = file.filter(|file| output::is_document(file));
         Self {
             focus,
             document: Document::with_state(picture.size(), state),
@@ -922,7 +919,12 @@ impl Editor {
         }
         self.document.mark_saved(state);
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        self.show_notice(format!("Saved {name}"), cx);
+        let notice = if output::is_document(&file) {
+            format!("Saved {name}. The file contains the original image without redactions")
+        } else {
+            format!("Saved {name}")
+        };
+        self.show_notice(notice, cx);
         self.name = name.into_owned().into();
         self.file = Some(file);
     }
@@ -987,16 +989,14 @@ impl Editor {
     fn pin(&mut self, _: &Pin, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_text(cx);
         let job = self.job(cx);
-        let state = job.state.clone();
         let display = window.display(cx).map(|display| display.id());
         let image = cx.background_spawn(async move { pin::render_pin(&job) });
         cx.spawn(async move |editor, cx| {
             let result = image.await;
             let _ = editor.update(cx, |editor, cx| match result {
-                Ok(picture) => {
-                    pin::open(picture, display, cx);
-                    editor.document.mark_saved(state);
-                }
+                // The annotations stay unsaved, because the image disappears
+                // with the small window.
+                Ok(picture) => pin::open(picture, display, cx),
                 Err(error) => editor.show_error(&error, cx),
             });
         })

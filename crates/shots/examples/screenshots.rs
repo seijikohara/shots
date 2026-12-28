@@ -103,7 +103,8 @@ fn main() -> Result<()> {
         Theme::dark,
         [
             Step::Press(point(px(484.), px(210.))),
-            Step::Move(point(px(1_010.), px(396.)), Some(MouseButton::Left)),
+            // The corner of the last bar is visible in the loupe.
+            Step::Move(point(px(1_184.), px(360.)), Some(MouseButton::Left)),
         ],
     )?;
     if is_complete {
@@ -164,7 +165,7 @@ fn main() -> Result<()> {
             output.window(name, theme, size(px(520.), px(560.)), [], Preferences::new)?;
         }
         // The window closes immediately if the terminal can record the screen.
-        let permission = size(px(460.), px(300.));
+        let permission = size(px(460.), px(330.));
         let result = output.window(
             "permission-light",
             Theme::light,
