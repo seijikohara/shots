@@ -5,7 +5,7 @@ use gpui::{
 };
 use shots_document::Tool;
 
-use crate::windows;
+use crate::{capture, windows};
 
 /// The key context of every window.
 pub const WINDOW_CONTEXT: &str = "Shots";
@@ -170,7 +170,12 @@ pub const TOOLS: [(Tool, &str, &str); 14] = [
 /// Registers the key bindings and the commands that work without a window.
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| windows::quit(cx));
-    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &Hide, cx| {
+        // The user could not end a hidden selection.
+        if !capture::is_active(cx) {
+            cx.hide();
+        }
+    });
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(REPOSITORY));

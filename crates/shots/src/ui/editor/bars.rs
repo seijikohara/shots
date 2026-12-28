@@ -747,7 +747,7 @@ impl Editor {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.settle(window, cx);
+                    this.complete(window, cx);
                     let format = cx.global::<Settings>().format;
                     this.drag_file = Some(DragFile::create(this.job(cx), format, cx));
                 }),

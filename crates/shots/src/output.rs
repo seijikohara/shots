@@ -134,17 +134,39 @@ impl Job {
 /// therefore get different names.
 fn create_new_file(folder: &Path, name: &str, extension: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
-    let mut file = folder.join(format!("{name}.{extension}"));
-    let mut number = 1;
+    let mut names = numbered_names(name, extension);
     loop {
+        let file = folder.join(names.next().unwrap_or_default());
         match File::create_new(&file) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                number += 1;
-                file = folder.join(format!("{name} {number}.{extension}"));
-            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             result => return result.map(|_| file),
         }
     }
+}
+
+/// Returns `name.extension`, `name 2.extension`, `name 3.extension`, and so on.
+fn numbered_names(name: &str, extension: &str) -> impl Iterator<Item = String> {
+    std::iter::once(format!("{name}.{extension}"))
+        .chain((2..).map(move |number| format!("{name} {number}.{extension}")))
+}
+
+/// Adds `extension` to the name from a dialog unless the name already has a
+/// known extension. The end of a time or of a version is not an extension.
+///
+/// The dialog did not ask about the longer name, so the result never exists.
+pub fn with_known_extension(file: PathBuf, extension: &str) -> PathBuf {
+    let has_known_extension = is_document(&file)
+        || file
+            .extension()
+            .is_some_and(|known| FileFormat::from_extension(&known.to_string_lossy()).is_some());
+    if has_known_extension {
+        return file;
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    numbered_names(&name, extension)
+        .map(|name| file.with_file_name(name))
+        .find(|file| !file.exists())
+        .unwrap_or_else(|| file.clone())
 }
 
 /// Returns whether the file is an editable document. Such a file contains the
@@ -357,6 +379,27 @@ mod tests {
         assert_eq!(files, names.map(|name| folder.join(name)));
         for file in files {
             assert!(load(&file).is_ok(), "{}", file.display());
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_known_extension_selects_the_format() {
+        let folder = folder("extension");
+        std::fs::write(folder.join("Used 1.0.png"), "").unwrap();
+        for (name, expected) in [
+            ("a.jpg", "a.jpg"),
+            ("a.SHOTS", "a.SHOTS"),
+            ("a", "a.png"),
+            (
+                "Shots 2026-12-28 at 19.04.05",
+                "Shots 2026-12-28 at 19.04.05.png",
+            ),
+            ("Release 1.2", "Release 1.2.png"),
+            ("Used 1.0", "Used 1.0 2.png"),
+        ] {
+            let file = with_known_extension(folder.join(name), "png");
+            assert_eq!(file, folder.join(expected));
         }
         std::fs::remove_dir_all(folder).unwrap();
     }

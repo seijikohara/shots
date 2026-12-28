@@ -86,8 +86,9 @@ struct MenuBar {
 
 impl Global for MenuBar {}
 
-/// Adds the icon to the menu bar and registers the shortcuts.
-pub fn init(cx: &mut App) {
+/// Adds the icon to the menu bar and registers the shortcuts. Returns whether
+/// all shortcuts work.
+pub fn init(cx: &mut App) -> bool {
     let (hot_key_sender, mut events) = mpsc::unbounded();
     let menu_sender = hot_key_sender.clone();
     // The receiver exists until the app quits.
@@ -98,14 +99,18 @@ pub fn init(cx: &mut App) {
         let _ = menu_sender.unbounded_send(Event::Menu(tag));
     });
     cx.set_global(MenuBar { status, hot_keys });
-    update(cx);
-    cx.observe_global::<Settings>(update).detach();
+    let has_all_shortcuts = update(cx);
+    cx.observe_global::<Settings>(|cx| {
+        update(cx);
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
             cx.update(|cx| handle(&event, cx));
         }
     })
     .detach();
+    has_all_shortcuts
 }
 
 fn handle(event: &Event, cx: &mut App) {
@@ -127,7 +132,8 @@ fn handle(event: &Event, cx: &mut App) {
 }
 
 /// Shows the current settings in the menu and registers the shortcuts again.
-fn update(cx: &mut App) {
+/// Returns whether all shortcuts work.
+fn update(cx: &mut App) -> bool {
     let settings = cx.global::<Settings>().clone();
     if let Some(status) = &cx.global::<MenuBar>().status {
         status.set_menu(&entries(&settings));
@@ -139,6 +145,7 @@ fn update(cx: &mut App) {
     if let Some(error) = errors.first() {
         toast::show_error(error, cx);
     }
+    errors.is_empty()
 }
 
 fn replace_hot_keys(shortcuts: impl IntoIterator<Item = Shortcut>, cx: &mut App) -> Vec<String> {

@@ -72,7 +72,7 @@ pub fn run() {
         actions::init(cx);
         handle_commands_of_every_window(cx);
         windows::follow_open_windows(cx);
-        menu_bar::init(cx);
+        let has_all_shortcuts = menu_bar::init(cx);
         output::remove_drag_files();
         cx.spawn(async move |cx| {
             while let Ok(urls) = urls.recv().await {
@@ -90,10 +90,11 @@ pub fn run() {
             }
         })
         .detach();
-        if has_screen_access() {
-            toast::show_shortcut_hint(cx);
-        } else {
+        if !has_screen_access() {
             permission::show(cx);
+        } else if has_all_shortcuts {
+            // Otherwise, a message about the shortcut is visible.
+            toast::show_shortcut_hint(cx);
         }
     });
 }
@@ -160,4 +161,15 @@ pub fn open_clipboard(cx: &mut App) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_can_protect_unsaved_windows() {
+        // The framework must have the class that the protection extends.
+        assert!(protect_unsaved_windows(|| {}));
+    }
 }

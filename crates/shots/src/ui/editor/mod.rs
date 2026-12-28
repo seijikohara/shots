@@ -53,6 +53,8 @@ const MIN_DRAG: f32 = 3.;
 const LINE_REACH: f32 = 5.;
 /// The distance between an annotation and its copy, in points of the display.
 const COPY_OFFSET: f32 = 12.;
+/// How often a finished search for private text checks for the end of a drag.
+const DRAG_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// How long the editor shows the result of a command.
 const NOTICE_DURATION: Duration = Duration::from_secs(4);
 /// The color of automatic redactions.
@@ -570,7 +572,9 @@ impl Editor {
                     .collect();
                 self.selection.extend(found);
             }
-            Gesture::NewCrop { original, .. } => {
+            Gesture::NewCrop { original, .. }
+            | Gesture::MoveCrop { original, .. }
+            | Gesture::ReshapeCrop { original, .. } => {
                 let is_accidental = self
                     .crop
                     .is_none_or(|crop| crop.size.width < 1. || crop.size.height < 1.);
@@ -578,7 +582,7 @@ impl Editor {
                     self.crop = Some(original);
                 }
             }
-            Gesture::SelectText | Gesture::MoveCrop { .. } | Gesture::ReshapeCrop { .. } => {}
+            Gesture::SelectText => {}
         }
         cx.notify();
     }
@@ -610,6 +614,15 @@ impl Editor {
         let view = self.view(window);
         self.finish_gesture(view, cx);
         self.finish_text(cx);
+    }
+
+    /// Completes all actions before an output. The result then looks like the
+    /// window, also if the user did not confirm the crop.
+    fn complete(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.settle(window, cx);
+        if self.crop.is_some() {
+            self.apply_crop(cx);
+        }
     }
 
     fn update_cursor(&mut self, position: gpui::Point<Pixels>, view: View, cx: &mut Context<Self>) {
@@ -709,13 +722,16 @@ impl Editor {
 
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.tool = tool;
+        if tool != Tool::Select {
+            // The bar shows the options of the tool, not of the last shape.
+            self.selection.clear();
+        }
         if !matches!(tool, Tool::Select | Tool::Crop | Tool::Backdrop) {
             let mut last = Self::last_style(cx);
             last.tool = tool;
             cx.set_global(last);
         }
         if tool == Tool::Crop {
-            self.selection.clear();
             self.crop = Some(self.document.visible_area());
             self.zoom_to_fit(cx);
         } else if self.crop.take().is_some() {
@@ -787,7 +803,7 @@ impl Editor {
     }
 
     fn copy_image(&mut self, _: &CopyImage, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle(window, cx);
+        self.complete(window, cx);
         let job = self.job(cx);
         let state = job.state.clone();
         let result = output::copy(job, cx);
@@ -795,7 +811,11 @@ impl Editor {
             let result = result.await;
             let _ = editor.update(cx, |editor, cx| match result {
                 Ok(()) => {
-                    editor.document.mark_saved(state);
+                    // The user expects new annotations in the file of an
+                    // editable document.
+                    if !editor.has_document_file() {
+                        editor.document.mark_saved(state);
+                    }
                     editor.show_notice("Copied the image", cx);
                 }
                 Err(error) => editor.show_error(&error, cx),
@@ -879,10 +899,7 @@ impl Editor {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle(window, cx);
-        if self.crop.is_some() {
-            self.apply_crop(cx);
-        }
+        self.complete(window, cx);
     }
 
     /// Ends the current action. Each call ends only one.
@@ -929,7 +946,7 @@ impl Editor {
     // Files
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle(window, cx);
+        self.complete(window, cx);
         self.save_to(None, cx).detach();
     }
 
@@ -943,18 +960,16 @@ impl Editor {
     }
 
     fn save_with_dialog(&mut self, extension: &str, window: &Window, cx: &mut Context<Self>) {
-        self.settle(window, cx);
+        self.complete(window, cx);
         let folder = cx.global::<Settings>().save_folder();
         let name = format!("{}.{extension}", self.base_name());
         let answer = cx.prompt_for_new_path(&folder, Some(&name));
         let extension = extension.to_owned();
         cx.spawn(async move |editor, cx| {
-            let Ok(Ok(Some(mut file))) = answer.await else {
+            let Ok(Ok(Some(file))) = answer.await else {
                 return;
             };
-            if file.extension().is_none() {
-                file.set_extension(extension);
-            }
+            let file = output::with_known_extension(file, &extension);
             if let Ok(saving) = editor.update(cx, |editor, cx| editor.save_to(Some(file), cx)) {
                 saving.await;
             }
@@ -1033,14 +1048,19 @@ impl Editor {
                 return;
             }
         };
-        self.document.mark_saved(state);
+        let is_document = output::is_document(&file);
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let notice = if output::is_document(&file) {
+        let notice = if is_document {
             format!("Saved {name}. The file contains the original image without redactions")
         } else {
             format!("Saved {name}")
         };
         self.show_notice(notice, cx);
+        if !is_document && self.has_document_file() {
+            // An exported image does not replace the editable document.
+            return;
+        }
+        self.document.mark_saved(state);
         self.name = name.into_owned().into();
         self.file = Some(file);
     }
@@ -1051,7 +1071,7 @@ impl Editor {
         if self.is_asking {
             return Task::ready(false);
         }
-        self.settle(window, cx);
+        self.complete(window, cx);
         if !self.has_unsaved_changes() {
             return Task::ready(true);
         }
@@ -1061,6 +1081,11 @@ impl Editor {
             let _ = editor.update(cx, |editor, _| editor.is_asking = false);
             can_close
         })
+    }
+
+    /// Returns whether the editor belongs to an editable document.
+    fn has_document_file(&self) -> bool {
+        self.file.as_deref().is_some_and(output::is_document)
     }
 
     fn has_unsaved_changes(&self) -> bool {
@@ -1110,7 +1135,7 @@ impl Editor {
     /// Closes the window after the user decided what to do with unsaved
     /// annotations. Returns whether the window can close immediately.
     fn request_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        self.settle(window, cx);
+        self.complete(window, cx);
         if !self.has_unsaved_changes() {
             return true;
         }
@@ -1131,7 +1156,7 @@ impl Editor {
     }
 
     fn pin(&mut self, _: &Pin, window: &mut Window, cx: &mut Context<Self>) {
-        self.settle(window, cx);
+        self.complete(window, cx);
         let job = self.job(cx);
         let display = window.display(cx).map(|display| display.id());
         let image = cx.background_spawn(async move { pin::render_pin(&job) });
@@ -1152,7 +1177,7 @@ impl Editor {
     fn redact_private_text(
         &mut self,
         _: &RedactPrivateText,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.start_recognition("Looking for private text…", cx) {
@@ -1164,31 +1189,32 @@ impl Editor {
         let areas = cx.background_spawn(async move {
             find_private_areas(Arc::new(picture.cropped(picture.area())))
         });
-        cx.spawn_in(window, async move |editor, cx| {
+        cx.spawn(async move |editor, cx| {
             let areas = areas.await;
-            let _ = editor.update_in(cx, |editor, window, cx| {
+            // The covers must not become a part of a drag.
+            while editor.read_with(cx, |editor, _| editor.gesture.is_some())? {
+                cx.background_executor().timer(DRAG_CHECK_INTERVAL).await;
+            }
+            editor.update(cx, |editor, cx| {
                 editor.is_working = false;
                 match areas {
                     Ok(areas) => {
                         let areas = areas.into_iter().map(|(area, _)| area).collect();
-                        editor.add_redactions(areas, window, cx);
+                        editor.add_redactions(areas, cx);
                     }
                     Err(error) => editor.show_error(&error, cx),
                 }
-            });
+            })
         })
         .detach();
     }
 
     /// Covers areas with private text. An area that is already covered gets no
     /// second cover.
-    pub(crate) fn add_redactions(
-        &mut self,
-        areas: Vec<Rect>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.settle(window, cx);
+    ///
+    /// The search needs some time, so the user can already do something else.
+    /// Therefore, the function changes neither the tool nor the selection.
+    pub(crate) fn add_redactions(&mut self, areas: Vec<Rect>, cx: &mut Context<Self>) {
         if areas.is_empty() {
             self.show_notice("Found no private text", cx);
             return;
@@ -1203,28 +1229,32 @@ impl Editor {
             color: PRIVATE_COLOR,
             ..self.new_style(cx)
         };
-        self.document.begin();
-        let new: Vec<AnnotationId> = areas
-            .into_iter()
-            .filter(|area| !is_covered(area))
-            .map(|area| {
-                // Only an opaque cover removes all information.
-                let method = Method::Cover;
-                self.document.add(Shape::Redaction { area, method }, style)
-            })
-            .collect();
-        self.document.commit();
+        let new: Vec<Rect> = areas.into_iter().filter(|area| !is_covered(area)).collect();
         if new.is_empty() {
             self.show_notice("All private text is already redacted", cx);
             return;
         }
+        // The covers are their own step in the history, also while the user
+        // writes a text.
+        if self.text.is_some() {
+            self.document.commit();
+        }
+        self.document.begin();
+        for area in &new {
+            // Only an opaque cover removes all information.
+            let (area, method) = (*area, Method::Cover);
+            self.document.add(Shape::Redaction { area, method }, style);
+        }
+        self.document.commit();
+        if self.text.is_some() {
+            self.document.begin();
+        }
         let count = count(new.len(), "item");
-        self.set_tool(Tool::Select, cx);
-        self.selection = new;
         self.show_notice(format!("Redacted {count}. Check the rest of the image"), cx);
     }
 
-    fn copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy_text(&mut self, _: &CopyText, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete(window, cx);
         if !self.start_recognition("Reading the text…", cx) {
             return;
         }

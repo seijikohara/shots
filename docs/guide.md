@@ -96,6 +96,7 @@ A crop hides the outer part of the image, but it does not delete the part in the
 To change the crop later, select the **Crop** tool again.
 To remove the crop, click **Whole image** and press <kbd>Return</kbd>.
 Copied and saved images contain only the visible part.
+If you copy or save the image before you press <kbd>Return</kbd>, Shots applies the crop first.
 
 ### Add a backdrop
 
@@ -144,7 +145,7 @@ A second search adds covers only for text that has no cover.
 | --- | --- |
 | Copy the image | Press <kbd>⇧⌘C</kbd>, or click **Copy** |
 | Save the image | Press <kbd>⌘S</kbd>, or click **Save**. The settings contain the folder and the format. |
-| Save with another name or format | Press <kbd>⇧⌘S</kbd>. The extension of the name selects the format: `.png`, `.jpg`, `.heic`, or `.pdf`. |
+| Save with another name or format | Press <kbd>⇧⌘S</kbd>. The extension of the name selects the format: `.png`, `.jpg`, `.heic`, or `.pdf`. Without one of them, Shots adds the format from the settings. |
 | Send the image to another app | Drag **Drag image** in the lower right corner to the app |
 | Edit the annotations another day | Press <kbd>⌥⌘S</kbd>. Shots saves a `.shots` document. |
 | Keep the image visible | Press <kbd>⌘P</kbd>. The image stays above all windows. |
@@ -152,6 +153,7 @@ A second search adds covers only for text that has no cover.
 
 Shots asks you before it closes a window with unsaved annotations, also when you quit the app.
 After you copy the image, the window closes without a question.
+A window with a `.shots` document still asks you, because its file does not contain the new changes.
 
 A pinned image has no window frame:
 
