@@ -1,0 +1,728 @@
+//! Tests of the windows with simulated input.
+
+use std::{path::PathBuf, sync::Arc};
+
+use gpui::{
+    Entity, HeadlessAppContext, Modifiers, MouseButton, NoopTextSystem, Pixels, Point,
+    TestAppContext, VisualTestContext, point, px, size,
+};
+use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
+use shots_macos::{decode, encode};
+
+use crate::{
+    actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool},
+    assets::Assets,
+    fixtures,
+    output::Job,
+    settings::{FileFormat, Resolution, Settings},
+    theme::Theme,
+    ui::{editor::Editor, preferences::Preferences},
+};
+
+/// A window that shows the fixture at a zoom of 50 % of its pixels.
+const WINDOW: gpui::Size<Pixels> = size(px(1_180.), px(800.));
+/// The position of the upper left corner of the image in the window.
+const ORIGIN: (f32, f32) = (143., 106.);
+
+/// Returns the position in the window for a position in points of the image.
+fn at(x: f32, y: f32) -> Point<Pixels> {
+    point(px(ORIGIN.0 + x), px(ORIGIN.1 + y))
+}
+
+fn open(state: State, cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
+    open_file(state, None, cx)
+}
+
+fn open_file(
+    state: State,
+    file: Option<PathBuf>,
+    cx: &mut TestAppContext,
+) -> (Entity<Editor>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::dark());
+        cx.set_global(Settings::default());
+        actions::init(cx);
+    });
+    let window = cx.open_window(WINDOW, |window, cx| {
+        Editor::new(fixtures::screenshot(), state, file, window, cx)
+    });
+    let editor = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    drag_with(cx, from, to, Modifiers::default());
+}
+
+fn drag_with(
+    cx: &mut VisualTestContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    modifiers: Modifiers,
+) {
+    cx.simulate_mouse_move(from, None, modifiers);
+    cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+}
+
+fn state(editor: &Entity<Editor>, cx: &VisualTestContext) -> State {
+    editor.read_with(cx, |editor, _| editor.state().clone())
+}
+
+#[gpui::test]
+fn a_drag_draws_an_arrow(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    let [arrow] = drawn.annotations.as_slice() else {
+        panic!("{} annotations", drawn.annotations.len());
+    };
+    let Shape::Arrow { start, end, .. } = arrow.shape else {
+        panic!("{:?}", arrow.shape);
+    };
+    // The picture has two pixels for each point.
+    assert_eq!(start, shots_document::point(200., 200.));
+    assert_eq!(end, shots_document::point(600., 400.));
+
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), State::default());
+    cx.simulate_keystrokes("shift-cmd-z");
+    assert_eq!(state(&editor, cx), drawn);
+}
+
+#[gpui::test]
+fn a_click_without_a_drag_draws_nothing(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_click(at(100., 100.), Modifiers::default());
+    assert_eq!(state(&editor, cx), State::default());
+}
+
+#[gpui::test]
+fn the_keyboard_writes_a_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(300., 300.), Modifiers::default());
+    // The letters are also the keys of tools.
+    cx.simulate_input("save");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("ox");
+    cx.simulate_keystrokes("shift-left backspace escape");
+    let texts = |state: &State| -> Vec<String> {
+        let shapes = state.annotations.iter().map(|annotation| &annotation.shape);
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(texts(&state(&editor, cx)), ["save\no"]);
+
+    // The whole text is one step.
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), State::default());
+    cx.simulate_keystrokes("shift-cmd-z");
+    assert_eq!(texts(&state(&editor, cx)), ["save\no"]);
+
+    // An empty text disappears.
+    cx.simulate_click(at(300., 300.), Modifiers::default());
+    cx.simulate_keystrokes("cmd-a backspace escape");
+    assert_eq!(texts(&state(&editor, cx)), Vec::<String>::new());
+}
+
+#[gpui::test]
+fn the_selection_moves_and_disappears(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("r");
+    drag(cx, at(100., 100.), at(200., 150.));
+    let area = |state: &State| match state.annotations.first()?.shape {
+        Shape::Rectangle { area, .. } => Some(area),
+        _ => None,
+    };
+    let original = area(&state(&editor, cx)).unwrap();
+
+    // The border of a rectangle without a fill reacts to the pointer.
+    cx.simulate_keystrokes("v");
+    drag(cx, at(120., 100.), at(130., 130.));
+    let moved = area(&state(&editor, cx)).unwrap();
+    assert_eq!(moved, original.translated(shots_document::point(20., 60.)));
+    cx.simulate_keystrokes("right shift-down");
+    let nudged = area(&state(&editor, cx)).unwrap();
+    assert_eq!(nudged, moved.translated(shots_document::point(1., 10.)));
+
+    cx.simulate_keystrokes("cmd-d");
+    assert_eq!(state(&editor, cx).annotations.len(), 2);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(state(&editor, cx).annotations.len(), 1);
+    cx.simulate_keystrokes("cmd-a cmd-c backspace cmd-v");
+    assert_eq!(state(&editor, cx).annotations.len(), 1);
+}
+
+#[gpui::test]
+fn a_handle_changes_the_size(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("r");
+    drag(cx, at(100., 100.), at(200., 150.));
+    // The new shape is selected, so the drawing tool changes it.
+    drag(cx, at(200., 150.), at(300., 250.));
+    let state = state(&editor, cx);
+    let [rectangle] = state.annotations.as_slice() else {
+        panic!("{} annotations", state.annotations.len());
+    };
+    let Shape::Rectangle { area, .. } = rectangle.shape else {
+        panic!("{:?}", rectangle.shape);
+    };
+    assert_eq!(area, shots_document::rect(200., 200., 400., 300.));
+}
+
+#[gpui::test]
+fn a_crop_changes_the_size_of_the_result(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    assert_eq!(state(&editor, cx).crop, None, "Return applies the crop");
+    cx.simulate_keystrokes("enter");
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+
+    cx.simulate_keystrokes("c escape");
+    assert_eq!(state(&editor, cx).crop, Some(area), "Esc keeps the crop");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx).crop, None);
+}
+
+#[gpui::test]
+fn the_shift_key_selects_several_annotations(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("l");
+    for y in [100., 200., 300.] {
+        drag(cx, at(100., y), at(200., y));
+    }
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(150., 100.), Modifiers::default());
+    cx.simulate_click(at(150., 300.), Modifiers::shift());
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(state(&editor, cx).annotations.len(), 1);
+
+    // A drag on an empty place selects the annotations in the area.
+    drag(cx, at(80., 180.), at(220., 220.));
+    cx.simulate_keystrokes("delete");
+    assert_eq!(state(&editor, cx).annotations.len(), 0);
+}
+
+#[gpui::test]
+fn numbers_count_up(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("n");
+    for x in [100., 200., 300.] {
+        cx.simulate_click(at(x, 100.), Modifiers::default());
+    }
+    let state = state(&editor, cx);
+    let values: Vec<_> = state
+        .annotations
+        .iter()
+        .filter_map(|annotation| match annotation.shape {
+            Shape::Number { value, .. } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [1, 2, 3]);
+}
+
+#[gpui::test]
+fn the_copy_contains_no_redacted_pixels(cx: &mut TestAppContext) {
+    let (_, cx) = open(fixtures::annotations(), cx);
+    cx.executor().allow_parking();
+    cx.simulate_keystrokes("shift-cmd-c");
+    cx.run_until_parked();
+    let item = cx
+        .read_from_clipboard()
+        .expect("the command copies an image");
+    let image = item
+        .into_entries()
+        .find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        })
+        .unwrap();
+    let (copy, scale) = decode(&image.bytes).unwrap();
+    assert_eq!((copy.width(), copy.height(), scale), (1_880, 1_200, 2.));
+    let state = fixtures::annotations();
+    let area = state
+        .annotations
+        .iter()
+        .find_map(|annotation| match annotation.shape {
+            Shape::Redaction { area, .. } => Some(area),
+            _ => None,
+        })
+        .unwrap();
+    let is_plain = |image: &shots_document::Bitmap| {
+        let first = image.pixel(0, 0).unwrap();
+        image.bytes().chunks(4).all(|pixel| pixel == first)
+    };
+    assert!(!is_plain(&fixtures::screenshot().cropped(area)));
+    assert!(is_plain(&copy.cropped(area)));
+}
+
+/// Draws the editor on the graphics processor and the exported image with Core
+/// Graphics. Returns the average and the share of strong differences between
+/// both images.
+fn compare_with_export(state: State) -> Option<(f32, f32)> {
+    /// A difference of a color channel that people see clearly.
+    const STRONG: u8 = 64;
+
+    // A virtual machine can have no graphics processor.
+    gpui_platform::current_headless_renderer().ok()??;
+    // The text system of macOS needs the main thread. The image does not use it,
+    // because its texts are outlines.
+    let text_system = Arc::new(NoopTextSystem::new());
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
+        gpui_platform::current_headless_renderer()
+    });
+    cx.update(|cx| {
+        cx.set_global(Theme::dark());
+        cx.set_global(Settings::default());
+        actions::init(cx);
+    });
+    let shown = state.clone();
+    let window = cx
+        .open_window(WINDOW, |window, cx| {
+            gpui::AppContext::new(cx, |cx| {
+                Editor::new(fixtures::screenshot(), shown, None, window, cx)
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(SelectTool(Tool::Select)), cx);
+        window.dispatch_action(Box::new(actions::ActualSize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    let screen = cx.capture_screenshot(window.into()).unwrap();
+
+    let job = Job {
+        picture: fixtures::screenshot(),
+        state,
+        resolution: Resolution::Full,
+    };
+    let (exported, scale) = job.render().unwrap();
+    let left = (ORIGIN.0 * scale) as u32;
+    let top = (ORIGIN.1 * scale) as u32;
+    let (mut sum, mut strong, mut count) = (0_u64, 0_u64, 0_u64);
+    for y in 0..exported.height() {
+        for x in 0..exported.width() {
+            let [blue, green, red, _] = exported.pixel(x, y).unwrap();
+            let shown = screen.get_pixel(left + x as u32, top + y as u32).0;
+            for (exported, shown) in [red, green, blue].into_iter().zip(shown) {
+                let difference = exported.abs_diff(shown);
+                sum += u64::from(difference);
+                strong += u64::from(difference > STRONG);
+                count += 1;
+            }
+        }
+    }
+    Some((sum as f32 / count as f32, strong as f32 / count as f32))
+}
+
+#[test]
+fn the_window_and_the_export_look_the_same() {
+    let Some((average, strong)) = compare_with_export(fixtures::annotations()) else {
+        eprintln!("This Mac has no graphics processor for the test");
+        return;
+    };
+    // The two renderers smooth the edges of shapes differently.
+    assert!(average < 0.05, "average difference {average}");
+    assert!(strong < 0.0005, "share of strong differences {strong}");
+}
+
+#[test]
+fn a_cover_has_its_exact_color() {
+    let mut state = fixtures::annotations();
+    let annotations = state.annotations.iter().map(|annotation| {
+        let mut annotation = shots_document::Annotation::clone(annotation);
+        if let Shape::Redaction { method, .. } = &mut annotation.shape {
+            *method = Method::Cover;
+            annotation.style.color = Color::BLACK;
+        }
+        Arc::new(annotation)
+    });
+    state.annotations = annotations.collect();
+    let job = Job {
+        picture: fixtures::screenshot(),
+        state,
+        resolution: Resolution::Full,
+    };
+    let (image, scale) = job.render().unwrap();
+    assert_eq!(image.pixel(1_250, 650), Some([0, 0, 0, 255]));
+    let encoding = FileFormat::Png.encoding().unwrap();
+    let (decoded, _) = decode(&encode(image, encoding, scale).unwrap()).unwrap();
+    assert_eq!(decoded.pixel(1_250, 650), Some([0, 0, 0, 255]));
+}
+
+// Commands during another action
+
+#[gpui::test]
+fn undo_during_a_drag_ends_only_the_drag(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let first = state(&editor, cx);
+
+    cx.simulate_keystrokes("r");
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_down(at(400., 100.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(at(450., 150.), MouseButton::Left, modifiers);
+    assert_eq!(state(&editor, cx).annotations.len(), 2);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), first);
+    for x in [460., 470., 480.] {
+        cx.simulate_mouse_move(at(x, 160.), MouseButton::Left, modifiers);
+    }
+    cx.simulate_mouse_up(at(480., 160.), MouseButton::Left, modifiers);
+    assert_eq!(state(&editor, cx), first);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), State::default());
+}
+
+#[gpui::test]
+fn a_command_during_a_drag_is_its_own_step(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_down(at(100., 100.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(at(300., 200.), MouseButton::Left, modifiers);
+    let drawn = state(&editor, cx);
+    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_mouse_up(at(300., 200.), MouseButton::Left, modifiers);
+    assert_eq!(state(&editor, cx).annotations.len(), 2);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), drawn);
+}
+
+#[gpui::test]
+fn another_tool_during_a_crop_leaves_no_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    let modifiers = Modifiers::default();
+    cx.simulate_keystrokes("c");
+    cx.simulate_mouse_down(at(100., 50.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(at(300., 150.), MouseButton::Left, modifiers);
+    cx.simulate_keystrokes("r");
+    cx.simulate_mouse_move(at(320., 160.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(at(320., 160.), MouseButton::Left, modifiers);
+    drag(cx, at(100., 100.), at(200., 150.));
+    let state = state(&editor, cx);
+    assert_eq!(state.crop, None);
+    assert_eq!(state.annotations.len(), 1, "the rectangle tool is active");
+}
+
+#[gpui::test]
+fn the_escape_key_restores_the_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    let modifiers = Modifiers::default();
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    cx.simulate_mouse_down(at(200., 100.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(at(250., 180.), MouseButton::Left, modifiers);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(at(250., 180.), MouseButton::Left, modifiers);
+    cx.simulate_keystrokes("enter");
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+#[gpui::test]
+fn every_window_has_its_own_tool(cx: &mut TestAppContext) {
+    let (first, first_cx) = open(State::default(), cx);
+    first_cx.simulate_keystrokes("r c");
+    let second = first_cx.cx.open_window(WINDOW, |window, cx| {
+        Editor::new(fixtures::screenshot(), State::default(), None, window, cx)
+    });
+    let second_editor = second.root(&mut first_cx.cx).unwrap();
+    let second = VisualTestContext::from_window(second.into(), &first_cx.cx).into_mut();
+    second.run_until_parked();
+    // A new window starts with the last tool that draws something.
+    drag(second, at(100., 100.), at(200., 150.));
+    let drawn = state(&second_editor, second);
+    let [rectangle] = drawn.annotations.as_slice() else {
+        panic!("{} annotations", drawn.annotations.len());
+    };
+    assert!(matches!(rectangle.shape, Shape::Rectangle { .. }));
+
+    // The first window still selects a crop.
+    drag(first_cx, at(100., 50.), at(300., 150.));
+    first_cx.simulate_keystrokes("enter");
+    assert!(state(&first, first_cx).crop.is_some());
+}
+
+// Texts
+
+fn text_of(state: &State) -> Option<&str> {
+    state
+        .annotations
+        .iter()
+        .find_map(|annotation| match &annotation.shape {
+            Shape::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+}
+
+#[gpui::test]
+fn the_escape_key_during_a_text_selection_keeps_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    let modifiers = Modifiers::default();
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(300., 300.), modifiers);
+    cx.simulate_input("hello");
+    cx.simulate_mouse_down(at(302., 300.), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(at(310., 300.), MouseButton::Left, modifiers);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(at(310., 300.), MouseButton::Left, modifiers);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text_of(&state(&editor, cx)), Some("hello"));
+}
+
+#[gpui::test]
+fn undo_of_an_empty_text_keeps_the_last_annotation(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(300., 300.), Modifiers::default());
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), drawn);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&editor, cx), State::default());
+}
+
+#[gpui::test]
+fn the_edit_menu_changes_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(300., 300.), Modifiers::default());
+    cx.simulate_input("ab");
+    // The menu sends the commands for annotations.
+    cx.dispatch_action(SelectAll);
+    cx.dispatch_action(Copy);
+    cx.simulate_keystrokes("right");
+    cx.dispatch_action(Paste);
+    assert_eq!(text_of(&state(&editor, cx)), Some("abab"));
+    cx.dispatch_action(Delete);
+    assert_eq!(text_of(&state(&editor, cx)), Some("aba"));
+}
+
+// Private text
+
+#[gpui::test]
+fn the_text_recognition_reads_only_what_is_visible(cx: &mut TestAppContext) {
+    let (editor, cx) = open(fixtures::annotations(), cx);
+    let area = state(&editor, cx).covers().next().unwrap();
+    let image = editor.read_with(cx, |editor, _| editor.visible_image())();
+    let hidden = image.cropped(area);
+    let first = hidden.pixel(0, 0).unwrap();
+    assert!(hidden.bytes().chunks(4).all(|pixel| pixel == first));
+
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    cx.simulate_keystrokes("enter");
+    let image = editor.read_with(cx, |editor, _| editor.visible_image())();
+    assert_eq!((image.width(), image.height()), (400, 200));
+}
+
+#[gpui::test]
+fn private_text_gets_only_one_cover(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    let areas = [
+        shots_document::rect(10.1, 20.3, 100.7, 30.9),
+        shots_document::rect(10., 200., 100., 30.),
+    ];
+    let mut add = |areas: &[shots_document::Rect]| {
+        let areas = areas.to_vec();
+        editor.update(cx, |editor, cx| editor.add_redactions(areas, cx));
+        state(&editor, cx).annotations.len()
+    };
+    assert_eq!(add(&areas[..1]), 1);
+    assert_eq!(add(&areas), 2);
+    assert_eq!(add(&areas), 2);
+}
+
+#[gpui::test]
+fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(300., 300.), Modifiers::default());
+    cx.simulate_input("ab");
+    let area = shots_document::rect(10., 20., 100., 30.);
+    editor.update(cx, |editor, cx| editor.add_redactions(vec![area], cx));
+    cx.simulate_input("c");
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("v");
+    let state = state(&editor, cx);
+    assert_eq!(text_of(&state), Some("abv"));
+    assert_eq!(state.covers().collect::<Vec<_>>(), [area]);
+
+    // The first step of the history is the text, and the second one is the
+    // cover.
+    cx.simulate_keystrokes("escape cmd-z");
+    let state = self::state(&editor, cx);
+    assert_eq!(text_of(&state), None);
+    assert_eq!(state.covers().count(), 1);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(self::state(&editor, cx), State::default());
+}
+
+// The end of a window
+
+#[gpui::test]
+fn the_app_asks_before_it_loses_annotations(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    cx.dispatch_action(Quit);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    // The window shows only one question.
+    cx.dispatch_action(Quit);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(state(&editor, cx), drawn);
+
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test]
+fn a_window_without_changes_closes_immediately(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test]
+fn two_saves_create_one_file(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-saves", std::process::id()));
+    let (_, cx) = open(State::default(), cx);
+    cx.executor().allow_parking();
+    cx.update(|_, cx| cx.global_mut::<Settings>().folder = Some(folder.clone()));
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("cmd-s cmd-s");
+    // The window waits for the files, and then it needs no question.
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_command_closes_the_settings(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    let preferences = cx.cx.open_window(WINDOW, Preferences::new);
+    let preferences = VisualTestContext::from_window(preferences.into(), &cx.cx).into_mut();
+    preferences.run_until_parked();
+    preferences.dispatch_action(CloseWindow);
+    preferences.run_until_parked();
+    assert_eq!(preferences.windows().len(), 1, "the editor stays open");
+}
+
+#[gpui::test]
+fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-plan", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.shots");
+    let (editor, cx) = open_file(State::default(), Some(file.clone()), cx);
+    cx.executor().allow_parking();
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    cx.simulate_keystrokes("shift-cmd-c");
+    cx.run_until_parked();
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+    let (_, saved) = crate::output::load(&file).unwrap();
+    assert_eq!(saved, drawn);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+// Tools
+
+#[gpui::test]
+fn another_tool_does_not_change_the_last_shape(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("x backspace");
+    assert_eq!(state(&editor, cx).annotations.len(), 1);
+}
+
+#[gpui::test]
+fn an_output_contains_the_visible_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.executor().allow_parking();
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    cx.simulate_keystrokes("shift-cmd-c");
+    cx.run_until_parked();
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+#[gpui::test]
+fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    // The handle in the middle of the right side.
+    drag(cx, at(300., 100.), at(100., 100.));
+    cx.simulate_keystrokes("enter");
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+#[gpui::test]
+fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    let before = state(&editor, cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(state(&editor, cx), before);
+    assert_eq!(before.crop, None);
+}
+
+#[gpui::test]
+fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test]
+fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(105., 54.));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(state(&editor, cx).crop, None);
+}

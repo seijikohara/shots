@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Crop marks around a white picture with an arrow. The background has the
+       light blue that print shops use for guides. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#8ED7F2"/>
+  <rect x="314" y="314" width="396" height="396" fill="#FFFFFF"/>
+  <g fill="#1D2328">
+    <rect x="300" y="196" width="28" height="92"/>
+    <rect x="196" y="300" width="92" height="28"/>
+    <rect x="696" y="196" width="28" height="92"/>
+    <rect x="736" y="300" width="92" height="28"/>
+    <rect x="300" y="736" width="28" height="92"/>
+    <rect x="196" y="696" width="92" height="28"/>
+    <rect x="696" y="736" width="28" height="92"/>
+    <rect x="736" y="696" width="92" height="28"/>
+  </g>
+  <path d="M396 632C396 512 464 446 572 440L566 386L668 466L584 562L577 506C500 510 446 548 422 640Z" fill="#FF2D55" stroke="#FF2D55" stroke-width="14" stroke-linejoin="round"/>
+</svg>

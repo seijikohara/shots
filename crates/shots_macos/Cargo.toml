@@ -1,0 +1,36 @@
+[package]
+name = "shots_macos"
+description = "The macOS functions that Shots needs, without a user interface framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+block2.workspace = true
+futures-channel.workspace = true
+global-hotkey.workspace = true
+log.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-text.workspace = true
+objc2-foundation.workspace = true
+objc2-image-io.workspace = true
+objc2-screen-capture-kit.workspace = true
+objc2-service-management.workspace = true
+objc2-uniform-type-identifiers.workspace = true
+objc2-vision.workspace = true
+raw-window-handle.workspace = true
+shots_document.workspace = true
+thiserror.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+futures-executor.workspace = true
