@@ -25,8 +25,6 @@ use crate::{
 /// The longest time that macOS needs for a picture. Without a limit, a missing
 /// answer would prevent all later captures.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
-/// The time that macOS needs to remove a closed window from the display.
-const WINDOW_CLOSE_TIME: Duration = Duration::from_millis(60);
 
 /// What the app currently captures.
 #[derive(Default)]
@@ -71,7 +69,7 @@ pub fn start(kind: CaptureKind, cx: &mut App) {
     let has_toast = toast::dismiss(cx);
     cx.spawn(async move |cx| {
         if has_toast {
-            cx.background_executor().timer(WINDOW_CLOSE_TIME).await;
+            cx.background_executor().timer(windows::CLOSE_TIME).await;
         }
         let screens = with_timeout(capture_screens(), cx.background_executor()).await;
         cx.update(|cx| match screens {

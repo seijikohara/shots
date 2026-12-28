@@ -1,13 +1,13 @@
 //! Opens the windows of the app.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use gpui::{
-    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Pixels, Render, Size,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Global, Pixels, Render,
+    Size, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use shots_document::State;
-use shots_macos::{allow_quit, pointer_display};
+use shots_macos::{allow_quit, free_closed_windows, pointer_display};
 
 use crate::{
     picture::Picture,
@@ -24,6 +24,9 @@ const EDITOR_MARGIN: f32 = 56.;
 const MAX_DISPLAY_PART: f32 = 0.9;
 /// The distance between a new editor and the last one.
 const CASCADE: Pixels = px(24.);
+
+/// The time that macOS needs to remove a closed window from the display.
+pub const CLOSE_TIME: Duration = Duration::from_millis(60);
 
 /// Returns the display that contains the pointer.
 pub fn display_with_pointer(cx: &App) -> Option<DisplayId> {
@@ -140,6 +143,12 @@ pub fn show_single<V: Render + 'static>(
     open(options, cx, build);
 }
 
+/// The number of windows with a title bar that the framework creates now.
+#[derive(Default)]
+struct Opening(usize);
+
+impl Global for Opening {}
+
 /// Opens a window and moves the app to the front.
 fn open<V: Render + 'static>(
     options: WindowOptions,
@@ -147,36 +156,52 @@ fn open<V: Render + 'static>(
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
 ) {
     // An app without a Dock icon has no menu bar and is not in the app switcher.
-    cx.set_activation_policy(ActivationPolicy::Regular);
+    cx.default_global::<Opening>().0 += 1;
+    update_activation_policy(cx);
     let window = cx.open_window(options, |window, cx| cx.new(|cx| build(window, cx)));
     cx.spawn(async move |cx| {
         let result = window.await;
-        cx.update(|cx| match result {
-            Ok(_) => cx.activate(true),
-            Err(error) => {
-                log::error!("Cannot open a window: {error}");
-                update_activation_policy(cx);
+        cx.update(|cx| {
+            cx.default_global::<Opening>().0 -= 1;
+            match result {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    log::error!("Cannot open a window: {error}");
+                    update_activation_policy(cx);
+                }
             }
         });
     })
     .detach();
 }
 
-/// Shows the app in the Dock only while it has a normal window.
+/// Shows the app in the Dock only while it has a normal window, and frees the
+/// memory of closed windows.
 pub fn follow_open_windows(cx: &mut App) {
+    free_closed_windows();
     update_activation_policy(cx);
-    cx.on_window_closed(|cx, _| update_activation_policy(cx))
+    cx.on_window_closed(|cx, _| {
+        cx.spawn(async move |cx| {
+            // The app loses the keyboard focus with the change. AppKit frees a
+            // window only if the window has the focus until its end.
+            cx.background_executor().timer(CLOSE_TIME).await;
+            cx.update(update_activation_policy);
+        })
         .detach();
+    })
+    .detach();
 }
 
-/// Returns whether the app has a window with a title bar. A message, a pinned
-/// image, and a selection are not such windows.
+/// Returns whether the app has or opens a window with a title bar. A message, a
+/// pinned image, and a selection are not such windows.
 pub fn has_normal_window(cx: &App) -> bool {
-    cx.windows().iter().any(|window| {
-        window.downcast::<Editor>().is_some()
-            || window.downcast::<Preferences>().is_some()
-            || window.downcast::<Permission>().is_some()
-    })
+    let is_opening = cx.try_global::<Opening>().is_some_and(|count| count.0 > 0);
+    is_opening
+        || cx.windows().iter().any(|window| {
+            window.downcast::<Editor>().is_some()
+                || window.downcast::<Preferences>().is_some()
+                || window.downcast::<Permission>().is_some()
+        })
 }
 
 fn update_activation_policy(cx: &mut App) {
@@ -232,7 +257,36 @@ pub fn close<V: 'static>(window: WindowHandle<V>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::{actions, fixtures, settings::Settings, theme::Theme};
+
+    #[gpui::test]
+    fn a_window_counts_while_it_opens(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            cx.set_global(Settings::default());
+            actions::init(cx);
+            assert!(!has_normal_window(cx));
+            open_editor(fixtures::screenshot(), State::default(), None, cx);
+            // The framework creates the window later.
+            assert!(cx.windows().is_empty());
+            assert!(has_normal_window(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(has_normal_window(cx));
+            for window in cx.windows() {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!has_normal_window(cx)));
+    }
 
     #[test]
     fn a_new_editor_fits_the_image_and_the_display() {
