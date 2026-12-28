@@ -35,7 +35,7 @@ The screen freezes during the selection, so a menu, a tooltip, or a video keeps 
 | Select an area | Drag |
 | Select a square | Hold <kbd>⇧</kbd> while you drag |
 | Move the area | Hold <kbd>Space</kbd> while you drag |
-| Select a window | Click the window. The image contains only this window, also if another one covers it. |
+| Select a window | Click the window. The image contains only this window, also if another one covers it. It shows the content at the time of the click. |
 | Select the whole display | Press <kbd>Return</kbd> |
 | Copy the color of a pixel | Point to the pixel, and press <kbd>C</kbd> |
 | Cancel | Press <kbd>Esc</kbd>, or click with the right button |
@@ -76,7 +76,7 @@ The bar at the top shows the options of the tool, such as the color and the size
 
 Every annotation stays editable. You can change it at any time:
 
-- To select an annotation, click it with the **Select** tool. A new annotation is already selected.
+- To select an annotation, click it with the **Select** tool. A new annotation is already selected, except a line of the **Pen** or the **Highlighter**.
 - To select several annotations, hold <kbd>⇧</kbd> and click them, or drag around them.
 - To move the selection, drag it or press the arrow keys. With <kbd>⇧</kbd>, an arrow key moves it by 10 pixels.
 - To change the size, drag a handle. With <kbd>⇧</kbd>, a shape becomes a square or a circle, and a line snaps to an angle.
@@ -89,7 +89,8 @@ Every annotation stays editable. You can change it at any time:
 ### Crop the image
 
 A crop hides the outer part of the image, but it does not delete the part in the editor.
-To change the crop later, select the **Crop** tool again. **Whole image** removes the crop.
+To change the crop later, select the **Crop** tool again.
+To remove the crop, click **Whole image** and press <kbd>Return</kbd>.
 Copied and saved images contain only the visible part.
 
 ### Add a backdrop
@@ -103,15 +104,18 @@ Select a color or a gradient, the space around the image, round corners, and the
 
 Drag over the information with the **Redact** tool, and select a method:
 
-| Method | Result |
-| --- | --- |
-| **Pixelate** | Large blocks of color |
-| **Blur** | A soft area |
-| **Cover** | A solid area with the selected color |
+| Method | Result | Use |
+| --- | --- | --- |
+| **Cover** | A solid area with the selected color | Every text |
+| **Pixelate** | Large blocks of color | Faces and pictures |
+| **Blur** | A soft area | Faces and pictures |
 
-Shots calculates pixelated and blurred areas from a few average colors.
 Copied and saved images do not contain the original pixels.
-For a password or a key, use **Cover**, because it leaves no trace of the text.
+
+> [!WARNING]
+> Use only **Cover** for text.
+> The colors of a pixelated or blurred area depend on the text below it.
+> A program can compare these colors with those of known letters and calculate the text.
 
 To find private text automatically, press <kbd>⇧⌘X</kbd> or click **Find private text**.
 Shots reads the image on your Mac and covers these types of text:
@@ -124,6 +128,7 @@ Shots reads the image on your Mac and covers these types of text:
 
 Text recognition can miss a word. Check the rest of the image before you share it.
 To remove a wrong redaction, select it and press <kbd>⌫</kbd>.
+A second search adds covers only for text that has no cover.
 
 > [!WARNING]
 > A `.shots` document contains the original image without redactions.
@@ -139,10 +144,10 @@ To remove a wrong redaction, select it and press <kbd>⌫</kbd>.
 | Send the image to another app | Drag **Drag image** in the lower right corner to the app |
 | Edit the annotations another day | Press <kbd>⌥⌘S</kbd>. Shots saves a `.shots` document. |
 | Keep the image visible | Press <kbd>⌘P</kbd>. The image stays above all windows. |
-| Copy the text of the image | Press <kbd>⌥⌘C</kbd> |
+| Copy the text of the image | Press <kbd>⌥⌘C</kbd>. The result contains no text from a redaction or from outside the crop. |
 
-A window with unsaved annotations asks you before it closes.
-After you copy or drag the image, the window closes without a question.
+Shots asks you before it closes a window with unsaved annotations, also when you quit the app.
+After you copy the image, the window closes without a question.
 
 A pinned image has no window frame:
 
