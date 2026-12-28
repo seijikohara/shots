@@ -5,7 +5,8 @@
 
 use std::ops::Range;
 
-/// The words before a secret, in lower case.
+/// The words before a secret, in lower case. A space also stands for a hyphen
+/// and for an underscore.
 const LABELS: [&str; 15] = [
     "password",
     "passwd",
@@ -20,8 +21,8 @@ const LABELS: [&str; 15] = [
     "token",
     "api key",
     "apikey",
-    "api_key",
     "access key",
+    "accesskey",
 ];
 
 /// The start of the keys of well-known services.
@@ -96,15 +97,16 @@ pub fn find_sensitive(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
     found.extend(numbers(text));
 
     found.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
-    let mut end = 0;
-    found.retain(|(range, _)| {
-        let is_new = range.start >= end;
-        if is_new {
-            end = range.end;
+    // Overlapping ranges become one. Otherwise, the end of the second one would
+    // stay visible.
+    let mut merged: Vec<(Range<usize>, SensitiveKind)> = Vec::with_capacity(found.len());
+    for (range, kind) in found {
+        match merged.last_mut() {
+            Some((last, _)) if range.start < last.end => last.end = last.end.max(range.end),
+            _ => merged.push((range, kind)),
         }
-        is_new
-    });
-    found
+    }
+    merged
 }
 
 /// Returns the parts between spaces, punctuation marks, and the separators of a
@@ -172,7 +174,7 @@ fn is_key(word: &str) -> bool {
 /// Returns the values after labels such as `password:`.
 fn labeled_secrets(text: &str) -> Vec<Range<usize>> {
     // The conversion must not change the positions of the bytes.
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase().replace(['-', '_'], " ");
     let mut found = Vec::new();
     let mut position = 0;
     while let Some(label_end) = LABELS
@@ -356,6 +358,12 @@ fn has_valid_check(number: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn overlapping_parts_become_one() {
+        let found = find_sensitive("token: #4111 1111 1111 1111");
+        assert_eq!(found, [(7..27, SensitiveKind::Secret)]);
+    }
+
     fn found(text: &str) -> Vec<(&str, SensitiveKind)> {
         find_sensitive(text)
             .into_iter()
@@ -527,7 +535,16 @@ mod tests {
             found("DB_PASSWORD=\"p@ss\" # local"),
             [("p@ss", SensitiveKind::Secret)]
         );
-        assert_eq!(found("api key : abc"), [("abc", SensitiveKind::Secret)]);
+        for label in [
+            "api key",
+            "X-API-Key",
+            "API_KEY",
+            "aws_access_key_id",
+            "accessKey",
+        ] {
+            let text = format!("{label} : abc");
+            assert_eq!(found(&text), [("abc", SensitiveKind::Secret)], "{label}");
+        }
         for text in [
             "The password is new. Password: hunter2",
             "Token settings password: hunter2",

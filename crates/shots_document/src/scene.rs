@@ -445,57 +445,78 @@ fn star(at: impl Fn(f32, f32) -> Point) -> Path {
     Path::polygon(&corners)
 }
 
-/// Returns the instruction that makes everything in `area` dark except the
-/// `spotlights`, or `None` if there are no spotlights in the area.
-pub fn dimming(area: Rect, spotlights: &[Rect]) -> Option<Item> {
+/// Returns the instruction that makes the `parts` of an image dark except the
+/// `spotlights`, or `None` if there are no spotlights in the parts.
+///
+/// The parts must not overlap.
+pub fn dimming(parts: &[Rect], spotlights: &[Rect]) -> Option<Item> {
     /// Text outside the spotlights stays readable.
     const OPACITY: f32 = 0.55;
 
-    let spotlights: Vec<Rect> = spotlights
-        .iter()
-        .map(|spotlight| spotlight.intersection(area))
-        .filter(|spotlight| !spotlight.is_empty())
-        .collect();
-    if spotlights.is_empty() {
+    let has_spotlight = parts.iter().any(|part| {
+        spotlights
+            .iter()
+            .any(|spotlight| spotlight.intersects(*part))
+    });
+    if !has_spotlight {
         return None;
     }
-    // The edges divide the image into rows. In each row, the dark parts are the
-    // gaps between the spotlights. Spotlights can overlap.
-    let mut edges: Vec<f32> = spotlights
-        .iter()
-        .flat_map(|spotlight| [spotlight.top(), spotlight.bottom()])
-        .chain([area.top(), area.bottom()])
-        .collect();
-    edges.sort_by(f32::total_cmp);
-
     let mut path = Path::new();
-    for pair in edges.windows(2) {
-        let (top, bottom) = (pair[0], pair[1]);
-        if bottom <= top {
-            continue;
-        }
-        let mut bright: Vec<Rect> = spotlights
-            .iter()
-            .copied()
-            .filter(|spotlight| spotlight.top() <= top && spotlight.bottom() >= bottom)
-            .collect();
-        bright.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        let mut left = area.left();
-        for spotlight in bright
-            .into_iter()
-            .chain([rect(area.right(), top, 0., bottom - top)])
-        {
-            if spotlight.left() > left {
-                let gap = Rect::from_corners(point(left, top), point(spotlight.left(), bottom));
-                path.extend(&Path::rectangle(gap, 0.));
-            }
-            left = left.max(spotlight.right());
+    for part in parts {
+        for area in without(*part, spotlights) {
+            path.extend(&Path::rectangle(area, 0.));
         }
     }
     Some(Item::Fill {
         path,
         color: Color::BLACK.with_opacity(OPACITY),
     })
+}
+
+/// Returns the parts of `area` that are outside all `holes`. The holes can
+/// overlap.
+fn without(area: Rect, holes: &[Rect]) -> Vec<Rect> {
+    let holes: Vec<Rect> = holes
+        .iter()
+        .map(|hole| hole.intersection(area))
+        .filter(|hole| !hole.is_empty())
+        .collect();
+    // The edges divide the area into rows. In each row, the result is the gaps
+    // between the holes.
+    let mut edges: Vec<f32> = holes
+        .iter()
+        .flat_map(|hole| [hole.top(), hole.bottom()])
+        .chain([area.top(), area.bottom()])
+        .collect();
+    edges.sort_by(f32::total_cmp);
+
+    let mut parts = Vec::new();
+    for pair in edges.windows(2) {
+        let (top, bottom) = (pair[0], pair[1]);
+        if bottom <= top {
+            continue;
+        }
+        let mut row: Vec<Rect> = holes
+            .iter()
+            .copied()
+            .filter(|hole| hole.top() <= top && hole.bottom() >= bottom)
+            .collect();
+        row.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let mut left = area.left();
+        for hole in row
+            .into_iter()
+            .chain([rect(area.right(), top, 0., bottom - top)])
+        {
+            if hole.left() > left {
+                parts.push(Rect::from_corners(
+                    point(left, top),
+                    point(hole.left(), bottom),
+                ));
+            }
+            left = left.max(hole.right());
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -635,7 +656,7 @@ mod tests {
     fn overlapping_spotlights_stay_bright() {
         let image = rect(0., 0., 100., 100.);
         let spotlights = [rect(10., 10., 40., 40.), rect(30., 30., 40., 40.)];
-        let Some(Item::Fill { path, .. }) = dimming(image, &spotlights) else {
+        let Some(Item::Fill { path, .. }) = dimming(&[image], &spotlights) else {
             panic!("spotlights make the image dark");
         };
         for x in (1..100).step_by(3) {
@@ -645,18 +666,18 @@ mod tests {
                 assert_eq!(path.encloses(position), !is_bright, "{position:?}");
             }
         }
-        assert_eq!(dimming(image, &[]), None);
+        assert_eq!(dimming(&[image], &[]), None);
     }
 
     #[test]
     fn a_spotlight_outside_the_image_changes_nothing() {
         let image = rect(0., 0., 100., 100.);
         let outside = rect(150., 10., 50., 10.);
-        assert_eq!(dimming(image, &[outside]), None);
+        assert_eq!(dimming(&[image], &[outside]), None);
         let inside = rect(10., 10., 20., 20.);
         assert_eq!(
-            dimming(image, &[inside, outside]),
-            dimming(image, &[inside])
+            dimming(&[image], &[inside, outside]),
+            dimming(&[image], &[inside])
         );
     }
 }

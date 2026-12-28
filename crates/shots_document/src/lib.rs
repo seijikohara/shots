@@ -22,6 +22,7 @@ mod composer;
 mod document;
 mod file;
 mod geometry;
+mod opacity;
 mod path;
 mod redaction;
 mod scene;

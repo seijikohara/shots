@@ -8,6 +8,7 @@ use crate::{
     bitmap::{BYTES_PER_PIXEL, Bitmap},
     color::Color,
     geometry::{Rect, point, rect},
+    opacity::WINDOW_CORNER,
 };
 
 /// The opacity of the shadow in its darkest part.
@@ -16,9 +17,6 @@ const SHADOW_OPACITY: f32 = 0.45;
 const SHADOW_BLUR: f32 = 0.28;
 /// The distance that the shadow moves down, as a share of the padding.
 const SHADOW_OFFSET: f32 = 0.14;
-
-/// The largest transparent corner of a window in pixels.
-const WINDOW_CORNER: f32 = 72.;
 
 /// The settings of the area around the screenshot.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,15 +63,21 @@ pub enum Layer {
     /// The images are visible through the transparent corners of the
     /// screenshot. Windows have such corners.
     Below,
+    /// One image is visible through all parts of the screenshot.
+    Behind,
 }
 
 /// Returns up to four images that surround the screenshot in `area`.
 ///
 /// The images contain the gradient, the shadow, and the round corners, so the
-/// drawing code needs only images. The middle has no image, which saves memory.
+/// drawing code needs only images. The middle has an image only if it is
+/// visible, which saves memory.
 pub fn frame(backdrop: Backdrop, area: Rect, layer: Layer) -> Vec<(Rect, Arc<Bitmap>)> {
     let painter = Painter::new(backdrop, area, layer);
     let outer = area.expanded(backdrop.padding);
+    if layer == Layer::Behind {
+        return vec![(outer, Arc::new(painter.paint(outer)))];
+    }
     // The upper and the lower part contain the corners.
     let radius = painter.radius.ceil();
     let height = backdrop.padding + radius;
@@ -117,7 +121,7 @@ impl Painter {
         let shorter = area.size.width.min(area.size.height);
         let radius = match layer {
             Layer::Above => backdrop.corner_radius,
-            Layer::Below => WINDOW_CORNER,
+            Layer::Below | Layer::Behind => WINDOW_CORNER as f32,
         };
         Self {
             backdrop,
@@ -184,7 +188,7 @@ impl Painter {
 
     /// Returns which share of a pixel is outside the screenshot.
     fn coverage(&self, x: f32, y: f32) -> f32 {
-        if self.layer == Layer::Below {
+        if self.layer != Layer::Above {
             return 1.;
         }
         let inner = self.area.expanded(-self.radius);
@@ -286,6 +290,15 @@ mod tests {
             assert_eq!(pixel(&parts, x, y).unwrap()[3], 255, "({x}, {y})");
         }
         assert_eq!(pixel(&parts, 150., 100.), None);
+    }
+
+    #[test]
+    fn the_background_is_visible_through_every_part() {
+        let area = rect(0., 0., 300., 200.);
+        let parts = frame(BACKDROP, area, Layer::Behind);
+        for (x, y) in [(-20., -20.), (0., 0.), (150., 100.), (319., 219.)] {
+            assert_eq!(pixel(&parts, x, y).unwrap()[3], 255, "({x}, {y})");
+        }
     }
 
     #[test]

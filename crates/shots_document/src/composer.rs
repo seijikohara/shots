@@ -7,6 +7,7 @@ use crate::{
     bitmap::{Bitmap, Pixels},
     document::{Redactions, State},
     geometry::Rect,
+    opacity::{Opacity, visible_parts},
     scene::{self, Item},
     shadow::Shadows,
     text::TextShaper,
@@ -22,6 +23,8 @@ type Frame = Vec<(Rect, Arc<Bitmap>)>;
 pub struct Composer {
     redactions: Redactions,
     shadows: Shadows,
+    /// The key is the address of the pixels and the visible area.
+    opacity: Option<((usize, Rect), Opacity)>,
     frame: Option<((Backdrop, Rect, Layer), Frame)>,
 }
 
@@ -92,17 +95,27 @@ impl Composer {
     ) -> (Vec<Item>, Vec<Item>) {
         let visible = state.visible_area(image.area().size);
         let mut below = Vec::new();
-        let mut above: Vec<Item> = scene::dimming(visible, &state.spotlights())
-            .into_iter()
-            .collect();
-        if let Some(backdrop) = state.backdrop {
-            let layer = if has_transparent_corner(image, visible) {
-                Layer::Below
-            } else {
-                Layer::Above
+        let spotlights = state.spotlights();
+        let mut above = Vec::new();
+        if !spotlights.is_empty() {
+            // The transparent corners of a window stay transparent.
+            let parts = visible_parts(image, visible);
+            above.extend(scene::dimming(&parts, &spotlights));
+        }
+        if let Some(mut backdrop) = state.backdrop {
+            let layer = match self.opacity(image, visible) {
+                Opacity::Opaque => Layer::Above,
+                Opacity::Corners => Layer::Below,
+                Opacity::Translucent => Layer::Behind,
+                Opacity::Transparent => {
+                    // The shadow is a rectangle, but the visible part of the
+                    // image can have any form.
+                    backdrop.shadow = false;
+                    Layer::Behind
+                }
             };
             let target = match layer {
-                Layer::Below => &mut below,
+                Layer::Below | Layer::Behind => &mut below,
                 Layer::Above => &mut above,
             };
             let parts = self.frame((backdrop, visible, layer));
@@ -121,6 +134,20 @@ impl Composer {
         (below, above)
     }
 
+    /// Returns the opacity of the image. The composer measures all pixels only
+    /// once for each crop.
+    fn opacity(&mut self, image: &dyn Pixels, visible: Rect) -> Opacity {
+        let key = (image.bytes().as_ptr().addr(), visible);
+        match self.opacity {
+            Some((old, opacity)) if old == key => opacity,
+            _ => {
+                let opacity = Opacity::of(image, visible);
+                self.opacity = Some((key, opacity));
+                opacity
+            }
+        }
+    }
+
     fn frame(&mut self, key: (Backdrop, Rect, Layer)) -> &Frame {
         if self.frame.as_ref().is_none_or(|(old, _)| *old != key) {
             self.frame = None;
@@ -131,14 +158,6 @@ impl Composer {
             .get_or_insert_with(|| (key, frame(backdrop, area, layer)));
         parts
     }
-}
-
-/// Returns whether the image already has round corners.
-fn has_transparent_corner(image: &dyn Pixels, visible: Rect) -> bool {
-    let (left, top) = (visible.left() as usize, visible.top() as usize);
-    image
-        .pixel(left, top)
-        .is_some_and(|[.., alpha]| alpha < u8::MAX)
 }
 
 #[cfg(test)]
@@ -251,6 +270,50 @@ mod tests {
         let (below, above) = parts(&mut composer, &transparent);
         assert!(below > 0);
         assert_eq!(above, 1);
+    }
+
+    #[test]
+    fn the_backdrop_is_behind_a_transparent_image() {
+        let mut document = Document::new(size(100., 400.));
+        document.edit(|state| state.backdrop = Some(BACKDROP));
+        let mut image = Bitmap::filled(100, 400, [1, 2, 3, 255]);
+        // One transparent pixel in the middle row.
+        image.bytes_mut()[(200 * 100 + 50) * 4 + 3] = 0;
+        let composition = Composer::new().compose(document.state(), &image, &Boxes);
+        let [Item::Image { image, area }] = composition.below.as_slice() else {
+            panic!("the backdrop is one image: {:?}", composition.below);
+        };
+        assert_eq!(*area, rect(-20., -20., 140., 440.));
+        let is_opaque = |pixel: &[u8]| pixel[3] == u8::MAX;
+        assert!(image.bytes().chunks(4).all(is_opaque));
+    }
+
+    #[test]
+    fn a_crop_keeps_the_backdrop_behind_the_other_corners() {
+        let mut document = Document::new(size(100., 80.));
+        document.edit(|state| state.backdrop = Some(BACKDROP));
+        document.set_crop(Some(rect(10., 0., 90., 80.)));
+        let mut image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        // The upper right corner.
+        image.bytes_mut()[99 * 4 + 3] = 0;
+        let composition = Composer::new().compose(document.state(), &image, &Boxes);
+        assert!(!composition.below.is_empty() && composition.above.is_empty());
+    }
+
+    #[test]
+    fn a_spotlight_does_not_change_transparent_corners() {
+        let mut document = Document::new(size(100., 80.));
+        let area = rect(20., 20., 10., 10.);
+        document.add(Shape::Spotlight { area }, STYLE);
+        let mut image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        image.bytes_mut()[3] = 0;
+        let composition = Composer::new().compose(document.state(), &image, &Boxes);
+        let [Item::Fill { path, .. }] = composition.above.as_slice() else {
+            panic!("the dark part is one path: {:?}", composition.above);
+        };
+        assert!(!path.encloses(point(0.5, 0.5)));
+        assert!(path.encloses(point(1.5, 0.5)) && path.encloses(point(0.5, 1.5)));
+        assert!(!path.encloses(point(25., 25.)));
     }
 
     #[test]
