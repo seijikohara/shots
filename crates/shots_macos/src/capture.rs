@@ -74,9 +74,13 @@ pub struct Screen {
 
 /// Takes a picture of every display at the same time.
 ///
+/// The result does not contain a display that macOS cannot capture, for example
+/// because the user disconnected it.
+///
 /// # Errors
 ///
-/// Returns an error if the app has no access or if macOS cannot take a picture.
+/// Returns an error if the app has no access or if macOS cannot take a picture
+/// of any display.
 pub async fn capture_screens() -> Result<Vec<Screen>, Error> {
     let content = shareable_content().await?;
     let windows = visible_windows(&content);
@@ -106,7 +110,16 @@ pub async fn capture_screens() -> Result<Vec<Screen>, Error> {
         .collect();
 
     let mut screens = Vec::with_capacity(requests.len());
+    let mut failure = None;
     for (display, request) in requests {
+        let capture = match request.finish().await {
+            Ok(capture) => capture,
+            Err(error) => {
+                log::warn!("Cannot capture the display {}: {error}", display.id);
+                failure = Some(error);
+                continue;
+            }
+        };
         let windows = windows
             .iter()
             .filter(|window| window.frame.intersects(display.frame))
@@ -114,11 +127,14 @@ pub async fn capture_screens() -> Result<Vec<Screen>, Error> {
             .collect();
         screens.push(Screen {
             display,
-            capture: request.finish().await?,
+            capture,
             windows,
         });
     }
-    Ok(screens)
+    match failure {
+        Some(error) if screens.is_empty() => Err(error),
+        _ => Ok(screens),
+    }
 }
 
 /// Takes a picture of one window without the windows in front of it. The
@@ -224,6 +240,8 @@ fn request(filter: &SCContentFilter) -> Request {
         configuration.setHeight(pixels.height as usize);
         configuration.setShowsCursor(false);
         configuration.setIgnoreShadowsSingleWindow(true);
+        // A window can be partly outside the display.
+        configuration.setIgnoreGlobalClipSingleWindow(true);
         configuration.setCaptureResolution(SCCaptureResolutionType::Best);
         configuration.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
         configuration

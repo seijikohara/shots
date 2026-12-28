@@ -162,6 +162,12 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_image_is_an_error() {
+        let empty = Bitmap::filled(0, 0, [0; 4]);
+        assert!(matches!(recognize_text(Arc::new(empty)), Err(Error::Empty)));
+    }
+
+    #[test]
     fn reads_the_text_of_an_image() {
         let image = picture(&[("Second line", 20., 160.), ("First line", 20., 40.)]);
         let lines = recognize_text(image).unwrap();

@@ -12,6 +12,9 @@ use shots_document::{BYTES_PER_PIXEL, Bitmap, Pixels as _, Rect};
 use crate::Error;
 
 const BITS_PER_CHANNEL: usize = 8;
+/// The largest number of pixels of an image. An image with this size needs 1 GB.
+/// A small file can contain an image that needs more memory than the Mac has.
+const MAX_PIXELS: usize = 1 << 28;
 
 /// Returns the color space of all images.
 pub fn srgb() -> Option<CFRetained<CGColorSpace>> {
@@ -37,16 +40,29 @@ pub fn from_cg_rect(rect: CGRect) -> Rect {
     )
 }
 
+/// Returns an error if an image with this size has no pixels or too many pixels.
+pub fn check_size(width: usize, height: usize) -> Result<(), Error> {
+    match width.checked_mul(height) {
+        Some(0) => Err(Error::Empty),
+        Some(1..=MAX_PIXELS) => Ok(()),
+        _ => Err(Error::TooLarge),
+    }
+}
+
 /// Calls `draw` with a context that writes to a new image. The origin of the
 /// context is the lower left corner.
+///
+/// # Errors
+///
+/// Returns an error if the image has no pixels or too many pixels.
 pub fn draw_bitmap(
     width: usize,
     height: usize,
     draw: impl FnOnce(&CGContext),
 ) -> Result<Bitmap, Error> {
-    let stride = width.checked_mul(BYTES_PER_PIXEL).ok_or(Error::TooLarge)?;
-    let length = stride.checked_mul(height).ok_or(Error::TooLarge)?;
-    let mut bytes = vec![0_u8; length];
+    check_size(width, height)?;
+    let stride = width * BYTES_PER_PIXEL;
+    let mut bytes = vec![0_u8; stride * height];
     let layout = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
     // SAFETY: The buffer contains `height` rows with `stride` bytes. The context
     // does not live longer than the buffer, and nothing else uses the buffer
@@ -92,12 +108,21 @@ pub fn bitmap(image: &CGImage) -> Result<Bitmap, Error> {
 }
 
 /// Creates an image that shares the pixels of `bitmap`.
+///
+/// # Errors
+///
+/// Returns an error if the image has no pixels.
 pub fn cg_image(bitmap: Arc<Bitmap>) -> Result<CFRetained<CGImage>, Error> {
+    // Core Graphics reads the buffer even if its length is zero. The pointer of
+    // an empty buffer is not readable.
+    if bitmap.is_empty() {
+        return Err(Error::Empty);
+    }
     let (width, height) = (bitmap.width(), bitmap.height());
     let (bytes, length) = (bitmap.bytes().as_ptr(), bitmap.bytes().len());
     let info = Arc::into_raw(bitmap).cast_mut().cast::<c_void>();
-    // SAFETY: `info` keeps the bytes alive until Core Graphics calls
-    // `release_bitmap`. Nothing changes the bytes, because the reference is
+    // SAFETY: The buffer is not empty. `info` keeps the bytes alive until Core
+    // Graphics calls `release_bitmap`. Nothing changes the bytes, because the reference is
     // shared.
     let provider =
         unsafe { CGDataProvider::with_data(info, bytes.cast(), length, Some(release_bitmap)) }
@@ -156,6 +181,20 @@ mod tests {
                 let is_equal = a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
                 assert!(is_equal, "({x}, {y}): {a:?} {b:?}");
             }
+        }
+    }
+
+    #[test]
+    fn rejects_sizes_that_are_not_usable() {
+        for (width, height) in [(0, 0), (0, 5), (5, 0)] {
+            let empty = Bitmap::filled(width, height, [0; BYTES_PER_PIXEL]);
+            assert!(matches!(cg_image(Arc::new(empty)), Err(Error::Empty)));
+            let result = draw_bitmap(width, height, |_| {});
+            assert!(matches!(result, Err(Error::Empty)));
+        }
+        for (width, height) in [(usize::MAX, 2), (MAX_PIXELS, 2), (MAX_PIXELS + 1, 1)] {
+            let result = draw_bitmap(width, height, |_| {});
+            assert!(matches!(result, Err(Error::TooLarge)));
         }
     }
 

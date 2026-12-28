@@ -7,10 +7,12 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
 };
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_core_graphics::CGEvent;
 
 /// The keys that a shortcut can contain, with the key code of macOS and the
-/// label on the keyboard.
+/// name in the text format. The name is the label on a keyboard with the layout
+/// of the United States.
 const KEYS: &[(u16, Code, &str)] = &[
     (0, Code::KeyA, "A"),
     (1, Code::KeyS, "S"),
@@ -60,6 +62,8 @@ const KEYS: &[(u16, Code, &str)] = &[
     (47, Code::Period, "."),
     (49, Code::Space, "Space"),
     (50, Code::Backquote, "`"),
+    (93, Code::IntlYen, "¥"),
+    (94, Code::IntlRo, "_"),
     (96, Code::F5, "F5"),
     (97, Code::F6, "F6"),
     (98, Code::F7, "F7"),
@@ -87,7 +91,9 @@ const MODIFIERS: [(Modifiers, char, NSEventModifierFlags); 4] = [
 
 /// A combination of modifier keys and one other key.
 ///
-/// The text format is the same as in macOS menus, for example `⌥⇧⌘4`.
+/// The text format is similar to macOS menus, for example `⌥⇧⌘4`. It describes
+/// the position of the key and does not depend on the layout of the keyboard.
+/// Show the [label](Self::label) to the user instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     modifiers: Modifiers,
@@ -101,7 +107,7 @@ pub enum HotKeyError {
     #[error("`{0}` is not a shortcut")]
     Invalid(String),
     /// Another app uses the shortcut.
-    #[error("{0} is not available, because another app uses it")]
+    #[error("{} is not available, because another app uses it", .0.label())]
     Unavailable(Shortcut),
 }
 
@@ -132,11 +138,35 @@ impl Shortcut {
         (is_function_key || has_modifier).then_some(Self { modifiers, code })
     }
 
+    /// Returns the text for the user. The key has the label of the current
+    /// keyboard layout.
+    pub fn label(self) -> String {
+        self.symbols().chain([self.key_label()]).collect()
+    }
+
     /// Returns the label of the key without the modifier keys.
-    pub fn key_label(self) -> &'static str {
-        KEYS.iter()
-            .find(|(_, code, _)| *code == self.code)
-            .map_or("", |&(.., label)| label)
+    pub(crate) fn key_label(self) -> String {
+        let Some(&(key_code, _, name)) = self.key() else {
+            return String::new();
+        };
+        // The labels of other keys, for example `F5`, do not depend on the
+        // layout.
+        let is_character = name.chars().count() == 1;
+        is_character
+            .then(|| character(key_code))
+            .flatten()
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    fn key(self) -> Option<&'static (u16, Code, &'static str)> {
+        KEYS.iter().find(|(_, code, _)| *code == self.code)
+    }
+
+    fn symbols(self) -> impl Iterator<Item = String> {
+        MODIFIERS
+            .into_iter()
+            .filter(move |(modifier, ..)| self.modifiers.contains(*modifier))
+            .map(|(_, symbol, _)| symbol.to_string())
     }
 
     /// Returns the modifier keys for a menu item.
@@ -154,13 +184,25 @@ impl Shortcut {
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (modifier, symbol, _) in MODIFIERS {
-            if self.modifiers.contains(modifier) {
-                write!(formatter, "{symbol}")?;
-            }
+        for symbol in self.symbols() {
+            formatter.write_str(&symbol)?;
         }
-        formatter.write_str(self.key_label())
+        formatter.write_str(self.key().map_or("", |&(.., name)| name))
     }
+}
+
+/// Returns the character of a key in the current keyboard layout.
+///
+/// Returns `None` if the current thread is not the main thread, because macOS
+/// reads the layout only there.
+fn character(key_code: u16) -> Option<String> {
+    MainThreadMarker::new()?;
+    let event = CGEvent::new_keyboard_event(None, key_code, true)?;
+    let characters = NSEvent::eventWithCGEvent(&event)?
+        .charactersByApplyingModifiers(NSEventModifierFlags(0))?;
+    let label = characters.to_string().to_uppercase();
+    let is_visible = |character: char| !character.is_control() && !character.is_whitespace();
+    (!label.is_empty() && label.chars().all(is_visible)).then_some(label)
 }
 
 impl FromStr for Shortcut {

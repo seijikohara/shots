@@ -5,7 +5,7 @@ use objc2_app_kit::{
     NSEvent, NSFloatingWindowLevel, NSScreen, NSScreenSaverWindowLevel, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNumber, NSPointInRect, ns_string};
+use objc2_foundation::{NSMouseInRect, NSNumber, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 /// A window of AppKit.
@@ -41,7 +41,9 @@ impl NativeWindow {
     /// Dock. The window gets the keyboard focus, but the active app stays
     /// active.
     ///
-    /// Returns whether the display exists.
+    /// Returns whether the display exists. Without a display, the window stays
+    /// hidden.
+    #[must_use]
     pub fn cover_display(&self, display_id: u32) -> bool {
         let Some(screen) = NSScreen::screens(self.main_thread)
             .iter()
@@ -81,7 +83,8 @@ pub fn pointer_display() -> Option<u32> {
     let position = NSEvent::mouseLocation();
     NSScreen::screens(MainThreadMarker::new()?)
         .iter()
-        .find(|screen| NSPointInRect(position, screen.frame()))
+        // The position at the top of a display is equal to the edge of its frame.
+        .find(|screen| NSMouseInRect(position, screen.frame(), false))
         .and_then(|screen| display_id_of(&screen))
 }
 

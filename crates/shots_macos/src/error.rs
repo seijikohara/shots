@@ -12,9 +12,12 @@ pub enum Error {
     /// The window does not exist any more.
     #[error("the window is not available any more")]
     NoWindow,
-    /// The image is too large, or the memory is exhausted.
+    /// The image has too many pixels.
     #[error("the image is too large")]
     TooLarge,
+    /// The image has no pixels.
+    #[error("the image is empty")]
+    Empty,
     /// The data has a format that macOS cannot read.
     #[error("the file is not a readable image")]
     UnreadableImage,

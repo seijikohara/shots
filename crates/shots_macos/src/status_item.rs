@@ -123,11 +123,13 @@ impl StatusItem {
         else {
             return NSMenuItem::separatorItem(self.main_thread);
         };
-        let key = shortcut.map_or_else(String::new, |shortcut| match shortcut.key_label() {
-            "Space" => " ".to_owned(),
-            // A menu item cannot show a function key as text.
-            label if label.len() > 1 => String::new(),
-            label => label.to_lowercase(),
+        let key = shortcut.map_or_else(String::new, |shortcut| {
+            match shortcut.key_label().as_str() {
+                "Space" => " ".to_owned(),
+                // A menu item cannot show a function key as text.
+                label if label.chars().count() > 1 => String::new(),
+                label => label.to_lowercase(),
+            }
         });
         let target: &AnyObject = &self.target;
         // SAFETY: The target has a method with the selector `selectItem:`, and

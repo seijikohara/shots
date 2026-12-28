@@ -19,10 +19,17 @@ use crate::{
 ///
 /// Returns an error if the image is too large.
 pub fn render(items: &[Item], canvas: Rect, scale: f32) -> Result<Bitmap, Error> {
-    let width = (canvas.size.width * scale).round().max(1.) as usize;
-    let height = (canvas.size.height * scale).round().max(1.) as usize;
+    let width = (canvas.size.width * scale).round().max(1.);
+    let height = (canvas.size.height * scale).round().max(1.);
     let mut result = Ok(());
-    let bitmap = draw_bitmap(width, height, |context| {
+    let bitmap = draw_bitmap(width as usize, height as usize, |context| {
+        // The size of the image is a whole number. Without this change, the
+        // first row and the last column can be translucent.
+        CGContext::scale_ctm(
+            Some(context),
+            (width / (canvas.size.width * scale)).into(),
+            (height / (canvas.size.height * scale)).into(),
+        );
         result = draw_items(context, items, canvas, scale);
     })?;
     result.map(|()| bitmap)
@@ -189,6 +196,16 @@ mod tests {
         let [.., crossing] = result.pixel(20, 20).unwrap();
         let [.., single] = result.pixel(35, 20).unwrap();
         assert_eq!(crossing, single);
+    }
+
+    #[test]
+    fn a_smaller_image_with_an_odd_size_has_no_translucent_edge() {
+        let area = rect(0., 0., 41., 21.);
+        let image = Arc::new(Bitmap::filled(41, 21, [10, 20, 30, 255]));
+        let result = render(&[Item::Image { image, area }], area, 0.5).unwrap();
+        assert_eq!((result.width(), result.height()), (21, 11));
+        let alpha = result.bytes().chunks(4).map(|pixel| pixel[3]);
+        assert_eq!(alpha.min(), Some(u8::MAX));
     }
 
     #[test]

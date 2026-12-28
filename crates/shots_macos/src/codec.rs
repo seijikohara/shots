@@ -7,8 +7,8 @@ use objc2_core_foundation::{
     CGSize,
 };
 use objc2_core_graphics::{
-    CGContext, CGDataConsumer, CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreate,
-    CGPDFContextEndPage,
+    CGContext, CGDataConsumer, CGImage, CGPDFContextBeginPage, CGPDFContextClose,
+    CGPDFContextCreate, CGPDFContextEndPage,
 };
 use objc2_image_io::{
     CGImageDestination, CGImageSource, kCGImageDestinationLossyCompressionQuality,
@@ -16,11 +16,11 @@ use objc2_image_io::{
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize,
 };
-use shots_document::{Bitmap, Item, Pixels as _, Rect};
+use shots_document::{Bitmap, Item, MAX_SCALE, Rect};
 
 use crate::{
     Error,
-    convert::{bitmap, cg_image},
+    convert::{bitmap, cg_image, check_size},
     render::draw_items,
 };
 
@@ -29,8 +29,6 @@ const POINTS_PER_INCH: f64 = 72.;
 /// The quality of JPEG and HEIC files. The files are small, and text has no
 /// visible artifacts.
 const QUALITY: f64 = 0.92;
-/// The largest number of pixels for each point that a file can request.
-const MAX_SCALE: f32 = 4.;
 
 /// A file format for images.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -154,25 +152,27 @@ pub fn encode_pdf(items: &[Item], canvas: Rect, scale: f32) -> Result<Vec<u8>, E
 ///
 /// # Errors
 ///
-/// Returns an error if the data is not an image.
+/// Returns an error if the data is not an image or if the image is too large.
 pub fn decode(data: &[u8]) -> Result<(Bitmap, f32), Error> {
     let data = CFData::from_bytes(data);
     // SAFETY: Null is a valid value for the options.
     let source = unsafe { CGImageSource::with_data(&data, None) }.ok_or(Error::UnreadableImage)?;
     // SAFETY: Null is a valid value for the options.
     let image = unsafe { source.image_at_index(0, None) }.ok_or(Error::UnreadableImage)?;
-    let mut result = bitmap(&image)?;
     let properties = Properties::new(&source);
     // SAFETY: The constants are valid strings during the whole runtime.
     let (orientation, resolution) =
         unsafe { (kCGImagePropertyOrientation, kCGImagePropertyDPIWidth) };
-    if properties
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    check_size(width, height)?;
+    let is_rotated = properties
         .number(orientation)
-        .is_some_and(|value| value > 1.)
-    {
-        let longer = result.width().max(result.height());
-        result = bitmap(&*rotated(&source, longer).ok_or(Error::UnreadableImage)?)?;
-    }
+        .is_some_and(|value| value > 1.);
+    let result = if is_rotated {
+        bitmap(&*rotated(&source, width.max(height)).ok_or(Error::UnreadableImage)?)?
+    } else {
+        bitmap(&image)?
+    };
     let scale = properties.number(resolution).map_or(1., |resolution| {
         (resolution / POINTS_PER_INCH).round() as f32
     });
@@ -226,7 +226,7 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shots_document::{Color, Path, rect};
+    use shots_document::{Color, Path, Pixels as _, rect};
 
     fn image() -> Bitmap {
         let bytes = (0..32 * 20_u32)
@@ -242,6 +242,15 @@ mod tests {
         let (read, scale) = decode(&file).unwrap();
         assert!(read == image());
         assert_eq!(scale, 2.);
+    }
+
+    #[test]
+    fn an_empty_image_is_an_error() {
+        let empty = Bitmap::filled(0, 5, [0; 4]);
+        for encoding in [Encoding::Png, Encoding::Jpeg, Encoding::Heic] {
+            let result = encode(empty.clone(), encoding, 1.);
+            assert!(matches!(result, Err(Error::Empty)), "{encoding:?}");
+        }
     }
 
     #[test]
