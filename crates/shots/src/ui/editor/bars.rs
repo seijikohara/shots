@@ -37,6 +37,7 @@ struct Controls {
     width: bool,
     filled: bool,
     outlined: bool,
+    shadow: bool,
     rounded: bool,
     stamp: bool,
     method: bool,
@@ -48,6 +49,7 @@ impl Controls {
             color: true,
             width: true,
             outlined: true,
+            shadow: true,
             ..Self::default()
         };
         match tool {
@@ -64,6 +66,7 @@ impl Controls {
             },
             Tool::Highlighter => Self {
                 outlined: false,
+                shadow: false,
                 ..line
             },
             Tool::Stamp => Self {
@@ -89,6 +92,7 @@ impl Controls {
             width: self.width || other.width,
             filled: self.filled || other.filled,
             outlined: self.outlined || other.outlined,
+            shadow: self.shadow || other.shadow,
             rounded: self.rounded && other.rounded,
             stamp: self.stamp && other.stamp,
             method: self.method && other.method,
@@ -287,6 +291,22 @@ impl Editor {
                             cx,
                             |last| last.outlined = !is_on,
                             |annotation| annotation.style.outlined = !is_on,
+                        );
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if controls.shadow {
+            let is_on = style.shadow;
+            elements.push(
+                Button::icon_only("shadow", "Shadow", Icon::Shadow)
+                    .toggled(is_on)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.restyle(
+                            window,
+                            cx,
+                            |last| last.shadow = !is_on,
+                            |annotation| annotation.style.shadow = !is_on,
                         );
                     }))
                     .into_any_element(),
@@ -800,6 +820,7 @@ fn stamp_preview(stamp: Stamp) -> impl IntoElement {
                     width: 2.,
                     filled: false,
                     outlined: false,
+                    shadow: false,
                 },
             };
             let shaper = shots_macos::CoreTextShaper::new();

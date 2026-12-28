@@ -72,6 +72,10 @@ The bar at the top shows the options of the tool, such as the color and the size
 | Crop | <kbd>C</kbd> | Drag, and press <kbd>Return</kbd> |
 | Backdrop | <kbd>B</kbd> | Put the image on a color or a gradient |
 
+A white border and a drop shadow separate the annotations from the image.
+To remove one of them, click **White border** or **Shadow** in the bar at the top.
+A highlighter, a spotlight, and a redaction have no border and no shadow.
+
 ### Change an annotation
 
 Every annotation stays editable. You can change it at any time:

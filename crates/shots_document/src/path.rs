@@ -270,7 +270,8 @@ fn cubic(from: Point, first: Point, second: Point, to: Point, share: f32) -> Poi
     quadratic(from, first, second, share).lerp(quadratic(first, second, to, share), share)
 }
 
-fn distance_to_line(position: Point, from: Point, to: Point) -> f32 {
+/// Returns the shortest distance from `position` to a straight line.
+pub(crate) fn distance_to_line(position: Point, from: Point, to: Point) -> f32 {
     let line = to - from;
     let length_squared = line.dot(line);
     if length_squared <= f32::EPSILON {

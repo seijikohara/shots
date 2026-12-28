@@ -174,6 +174,9 @@ pub struct Style {
     pub filled: bool,
     /// Whether a white border separates the shape from the image.
     pub outlined: bool,
+    /// Whether the shape has a shadow. A highlighter, a spotlight, and a
+    /// redaction never have one.
+    pub shadow: bool,
 }
 
 impl Style {
@@ -484,6 +487,7 @@ mod tests {
         width: 4.,
         filled: false,
         outlined: true,
+        shadow: true,
     };
 
     fn annotation(shape: Shape) -> Annotation {

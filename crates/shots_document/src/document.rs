@@ -527,6 +527,7 @@ mod tests {
         width: 4.,
         filled: false,
         outlined: true,
+        shadow: true,
     };
 
     fn document() -> Document {

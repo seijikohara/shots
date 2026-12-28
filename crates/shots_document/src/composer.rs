@@ -8,6 +8,7 @@ use crate::{
     document::{Redactions, State},
     geometry::Rect,
     scene::{self, Item},
+    shadow::Shadows,
     text::TextShaper,
 };
 
@@ -20,6 +21,7 @@ type Frame = Vec<(Rect, Arc<Bitmap>)>;
 #[derive(Debug, Default)]
 pub struct Composer {
     redactions: Redactions,
+    shadows: Shadows,
     frame: Option<((Backdrop, Rect, Layer), Frame)>,
 }
 
@@ -111,12 +113,11 @@ impl Composer {
         } else {
             self.frame = None;
         }
-        above.extend(
-            state
-                .annotations
-                .iter()
-                .flat_map(|annotation| scene::draw(annotation, shaper)),
-        );
+        for annotation in &state.annotations {
+            above.extend(self.shadows.items(annotation, shaper));
+            above.extend(scene::draw(annotation, shaper));
+        }
+        self.shadows.finish_frame();
         (below, above)
     }
 
@@ -154,6 +155,7 @@ mod tests {
         width: 4.,
         filled: false,
         outlined: false,
+        shadow: false,
     };
     const BACKDROP: Backdrop = Backdrop {
         fill: Fill::PRESETS[0],
@@ -202,6 +204,32 @@ mod tests {
         assert_eq!(*area, rect(5., 5., 40., 30.));
         assert_eq!((image.width(), image.height()), (40, 30));
         assert_eq!(image.pixel(10, 10), Some(STYLE.color.to_bgra()));
+    }
+
+    #[test]
+    fn the_shadow_is_below_its_annotation() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut document = Document::new(size(100., 80.));
+        document.add(
+            Shape::Line {
+                start: point(10., 10.),
+                end: point(50., 50.),
+            },
+            Style {
+                shadow: true,
+                ..STYLE
+            },
+        );
+        let items = Composer::new()
+            .compose(document.state(), &image, &Boxes)
+            .above;
+        let colors = items.iter().map(|item| match item {
+            Item::Stroke { color, .. } => color.with_opacity(1.),
+            other => panic!("a line and its shadow are strokes: {other:?}"),
+        });
+        let mut colors: Vec<Color> = colors.collect();
+        assert_eq!(colors.pop(), Some(STYLE.color));
+        assert!(!colors.is_empty() && colors.iter().all(|color| *color == Color::BLACK));
     }
 
     #[test]

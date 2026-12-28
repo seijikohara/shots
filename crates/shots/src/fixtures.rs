@@ -185,6 +185,7 @@ pub fn annotations() -> State {
         width: 4. * SCALE,
         filled: false,
         outlined: true,
+        shadow: true,
     };
     let at = |x: f32, y: f32| -> Point { point(x * SCALE, y * SCALE) };
     // Each cover hides one card number.

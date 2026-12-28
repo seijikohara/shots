@@ -74,6 +74,7 @@ struct LastStyle {
     width: usize,
     filled: bool,
     outlined: bool,
+    shadow: bool,
 }
 
 impl Default for LastStyle {
@@ -85,6 +86,7 @@ impl Default for LastStyle {
             width: DEFAULT_WIDTH,
             filled: false,
             outlined: true,
+            shadow: true,
         }
     }
 }
@@ -244,6 +246,7 @@ impl Editor {
             width: WIDTHS[last.width] * self.picture.scale(),
             filled: last.filled,
             outlined: last.outlined,
+            shadow: last.shadow,
         }
     }
 

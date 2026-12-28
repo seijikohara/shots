@@ -23,7 +23,7 @@ Shots is a screenshot app for Macs with Apple silicon.
 It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the windows on the GPU.
 
 - **Precise capture:** The screen freezes while you select an area or a window. A loupe shows each pixel, its color, and the size of the area.
-- **Annotations:** Add arrows, lines, shapes, texts, numbered steps, stamps, highlights, and spotlights. Every annotation stays editable.
+- **Annotations:** Add arrows, lines, shapes, texts, numbered steps, stamps, highlights, and spotlights. A white border and a drop shadow keep them visible on every image. Every annotation stays editable.
 - **Safe redaction:** Cover, pixelate, or blur private parts. Copied and saved images do not contain the original pixels. Shots finds email addresses, card numbers, and passwords for you.
 - **Text recognition:** Copy text from any place on the screen, such as a video or an error dialog.
 - **Backdrops:** Put the screenshot on a gradient with space, round corners, and a shadow.
@@ -154,7 +154,7 @@ The [user guide](docs/guide.md) explains all tools, the settings, and all keyboa
 
 | Project | Idea |
 | --- | --- |
-| [Skitch](https://en.wikipedia.org/wiki/Skitch) | A few strong annotation tools, tapered arrows, and an image that you drag to another app |
+| [Skitch](https://en.wikipedia.org/wiki/Skitch) | A few strong annotation tools, tapered arrows, drop shadows, and an image that you drag to another app |
 | macOS Screenshot | The shortcuts with the digits 3, 4, and 5, and the space key that moves the selected area |
 
 Shots is an independent project. It contains no code from these products.

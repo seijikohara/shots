@@ -276,6 +276,7 @@ mod tests {
                 width: 4.,
                 filled: false,
                 outlined: false,
+                shadow: false,
             },
         };
         Job {

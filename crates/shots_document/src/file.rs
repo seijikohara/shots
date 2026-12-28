@@ -165,6 +165,7 @@ mod tests {
                         width: 3.5,
                         filled: true,
                         outlined: false,
+                        shadow: true,
                     },
                 })
             })

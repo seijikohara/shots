@@ -35,6 +35,8 @@ const NUMBER_FONT_SIZE: f32 = 1.25;
 const LONG_NUMBER_FONT_SIZE: f32 = 0.85;
 /// The font size of the letter in a stamp, as a share of the radius.
 const STAMP_FONT_SIZE: f32 = 1.5;
+/// The width of the line around an arrow with the stroke width 1.
+const ARROW_ROUNDING: f32 = 0.4;
 /// The number of straight parts in the shaft of a bent arrow.
 const ARROW_STEPS: u8 = 32;
 
@@ -92,36 +94,144 @@ impl Item {
     }
 }
 
-/// Returns the instructions for an annotation.
+/// The main part of an annotation. Its border and its shadow have the same
+/// form.
+pub(crate) struct Body {
+    pub path: Path,
+    /// The width of the line along the path, or 0 without a line.
+    pub width: f32,
+    is_filled: bool,
+    color: Color,
+    /// The width of the border.
+    pub halo: f32,
+}
+
+impl Body {
+    pub fn new(annotation: &Annotation, shaper: &dyn TextShaper) -> Option<Self> {
+        let style = annotation.style;
+        let line = |path: Path| Self {
+            path,
+            width: style.width,
+            is_filled: false,
+            color: style.color,
+            halo: halo_width(style),
+        };
+        let area = |path: Path| Self {
+            is_filled: style.filled,
+            ..line(path)
+        };
+        let solid = |path: Path| Self {
+            width: 0.,
+            is_filled: true,
+            ..line(path)
+        };
+        Some(match &annotation.shape {
+            &Shape::Arrow { start, end, bend } => Self {
+                // The line gives the arrow round corners.
+                width: style.width * ARROW_ROUNDING,
+                ..solid(arrow_outline(start, end, bend, style.width)?)
+            },
+            &Shape::Line { start, end } => line(Path::line(start, end)),
+            Shape::Pen { points } => line(Path::freehand(points)),
+            &Shape::Rectangle {
+                area: rectangle,
+                rounded,
+            } => {
+                let radius = if rounded {
+                    CORNER_RADIUS * style.width
+                } else {
+                    0.
+                };
+                area(Path::rectangle(rectangle, radius))
+            }
+            &Shape::Ellipse { area: ellipse } => area(Path::ellipse(ellipse)),
+            Shape::Text { origin, text } => {
+                let font_size = style.font_size();
+                let layout = shaper.shape(text, font_size);
+                if style.filled {
+                    let area = rect(origin.x, origin.y, layout.size.width, layout.size.height);
+                    let padding = font_size * TEXT_PADDING;
+                    solid(Path::rectangle(area.expanded(padding), padding))
+                } else {
+                    Self {
+                        halo: letter_halo_width(style),
+                        ..solid(layout.outline.translated(*origin))
+                    }
+                }
+            }
+            &Shape::Number { center, .. } => solid(Path::circle(center, style.number_radius())),
+            &Shape::Stamp { center, stamp } => Self {
+                color: stamp.color(),
+                ..solid(Path::circle(center, style.stamp_radius()))
+            },
+            Shape::Highlighter { .. } | Shape::Spotlight { .. } | Shape::Redaction { .. } => {
+                return None;
+            }
+        })
+    }
+
+    fn draw(self, has_border: bool) -> Vec<Item> {
+        let Self {
+            path,
+            width,
+            is_filled,
+            color,
+            halo,
+        } = self;
+        let border = has_border.then(|| Item::Stroke {
+            path: path.clone(),
+            color: halo_color(color),
+            width: width + 2. * halo,
+        });
+        let line = (width > 0.).then(|| Item::Stroke {
+            path: path.clone(),
+            color,
+            width,
+        });
+        let area = is_filled.then_some(Item::Fill { path, color });
+        [border, line, area].into_iter().flatten().collect()
+    }
+}
+
+/// Returns the instructions for an annotation without its shadow.
 ///
 /// The result is empty for a redaction and for a spotlight, because they change
 /// the image instead of covering it. See [`dimming`] and
 /// [`Redactions`](crate::Redactions).
 pub fn draw(annotation: &Annotation, shaper: &dyn TextShaper) -> Vec<Item> {
     let style = annotation.style;
+    let mut items = Body::new(annotation, shaper)
+        .map(|body| body.draw(style.outlined))
+        .unwrap_or_default();
     match &annotation.shape {
-        &Shape::Arrow { start, end, bend } => draw_arrow(start, end, bend, style),
-        &Shape::Line { start, end } => draw_stroke(Path::line(start, end), style),
-        &Shape::Rectangle { area, rounded } => {
-            let radius = if rounded {
-                CORNER_RADIUS * style.width
-            } else {
-                0.
-            };
-            draw_area(Path::rectangle(area, radius), style)
-        }
-        &Shape::Ellipse { area } => draw_area(Path::ellipse(area), style),
-        Shape::Pen { points } => draw_stroke(Path::freehand(points), style),
-        Shape::Highlighter { points } => vec![Item::Stroke {
+        Shape::Highlighter { points } => items.push(Item::Stroke {
             path: Path::freehand(points),
             color: style.color.with_opacity(HIGHLIGHTER_OPACITY),
             width: HIGHLIGHTER_WIDTH * style.width,
-        }],
-        Shape::Text { origin, text } => draw_text(*origin, text, style, shaper),
-        &Shape::Number { center, value } => draw_number(center, value, style, shaper),
-        &Shape::Stamp { center, stamp } => draw_stamp(center, stamp, style, shaper),
-        Shape::Spotlight { .. } | Shape::Redaction { .. } => Vec::new(),
+        }),
+        Shape::Text { origin, text } => {
+            let layout = shaper.shape(text, style.font_size());
+            // Without a background, the letters are the body.
+            if style.filled {
+                items.push(Item::Fill {
+                    path: layout.outline.translated(*origin),
+                    color: style.color.contrasting(),
+                });
+            }
+            items.extend(layout.pictures.iter().map(|(area, image)| Item::Image {
+                image: image.clone(),
+                area: area.translated(*origin),
+            }));
+        }
+        &Shape::Number { center, value } => {
+            items.extend(draw_digits(center, value, style, shaper));
+        }
+        &Shape::Stamp { center, stamp } => {
+            items.extend(draw_symbol(center, stamp, style.stamp_radius(), shaper));
+        }
+        _ => {}
     }
+    items
 }
 
 /// Returns the area that an annotation covers.
@@ -161,58 +271,9 @@ fn halo_width(style: Style) -> f32 {
     (style.width * HALO_SHARE).max(MIN_HALO)
 }
 
-fn draw_stroke(path: Path, style: Style) -> Vec<Item> {
-    let mut items = Vec::with_capacity(2);
-    if style.outlined {
-        items.push(Item::Stroke {
-            path: path.clone(),
-            color: halo_color(style.color),
-            width: style.width + 2. * halo_width(style),
-        });
-    }
-    items.push(Item::Stroke {
-        path,
-        color: style.color,
-        width: style.width,
-    });
-    items
-}
-
-fn draw_area(path: Path, style: Style) -> Vec<Item> {
-    let mut items = draw_stroke(path.clone(), style);
-    if style.filled {
-        items.push(Item::Fill {
-            path,
-            color: style.color,
-        });
-    }
-    items
-}
-
-fn draw_arrow(start: Point, end: Point, bend: f32, style: Style) -> Vec<Item> {
-    let Some(path) = arrow_outline(start, end, bend, style.width) else {
-        return Vec::new();
-    };
-    // The additional line gives the arrow round corners.
-    let rounding = style.width * 0.4;
-    let mut items = Vec::with_capacity(3);
-    if style.outlined {
-        items.push(Item::Stroke {
-            path: path.clone(),
-            color: halo_color(style.color),
-            width: rounding + 2. * halo_width(style),
-        });
-    }
-    items.push(Item::Stroke {
-        path: path.clone(),
-        color: style.color,
-        width: rounding,
-    });
-    items.push(Item::Fill {
-        path,
-        color: style.color,
-    });
-    items
+/// Returns the width of the border around letters without a background.
+pub(crate) fn letter_halo_width(style: Style) -> f32 {
+    style.font_size() * TEXT_HALO_SHARE
 }
 
 /// Returns the outline of an arrow. The shaft becomes wider toward the head.
@@ -289,65 +350,6 @@ fn point_at(line: &[Point], distance: f32) -> Point {
     line.last().copied().unwrap_or_default()
 }
 
-fn draw_text(origin: Point, text: &str, style: Style, shaper: &dyn TextShaper) -> Vec<Item> {
-    let font_size = style.font_size();
-    let layout = shaper.shape(text, font_size);
-    let outline = layout.outline.translated(origin);
-    let mut items = Vec::new();
-    let color = if style.filled {
-        let area = rect(origin.x, origin.y, layout.size.width, layout.size.height);
-        let path = Path::rectangle(
-            area.expanded(font_size * TEXT_PADDING),
-            font_size * TEXT_PADDING,
-        );
-        if style.outlined {
-            items.push(Item::Stroke {
-                path: path.clone(),
-                color: halo_color(style.color),
-                width: 2. * halo_width(style),
-            });
-        }
-        items.push(Item::Fill {
-            path,
-            color: style.color,
-        });
-        style.color.contrasting()
-    } else {
-        if style.outlined {
-            items.push(Item::Stroke {
-                path: outline.clone(),
-                color: halo_color(style.color),
-                width: 2. * font_size * TEXT_HALO_SHARE,
-            });
-        }
-        style.color
-    };
-    items.push(Item::Fill {
-        path: outline,
-        color,
-    });
-    items.extend(layout.pictures.iter().map(|(area, image)| Item::Image {
-        image: image.clone(),
-        area: area.translated(origin),
-    }));
-    items
-}
-
-/// Returns a circle with the border of the style.
-fn draw_disc(center: Point, radius: f32, color: Color, style: Style) -> Vec<Item> {
-    let path = Path::circle(center, radius);
-    let mut items = Vec::new();
-    if style.outlined {
-        items.push(Item::Stroke {
-            path: path.clone(),
-            color: halo_color(color),
-            width: 2. * halo_width(style),
-        });
-    }
-    items.push(Item::Fill { path, color });
-    items
-}
-
 /// Returns a letter with its visible middle at `center`.
 fn draw_centered(
     center: Point,
@@ -364,22 +366,19 @@ fn draw_centered(
     })
 }
 
-fn draw_number(center: Point, value: u32, style: Style, shaper: &dyn TextShaper) -> Vec<Item> {
-    let radius = style.number_radius();
+fn draw_digits(center: Point, value: u32, style: Style, shaper: &dyn TextShaper) -> Option<Item> {
     let text = value.to_string();
     let share = if text.len() < 3 {
         NUMBER_FONT_SIZE
     } else {
         LONG_NUMBER_FONT_SIZE
     };
-    let mut items = draw_disc(center, radius, style.color, style);
-    let color = style.color.contrasting();
-    items.extend(draw_centered(center, &text, radius * share, color, shaper));
-    items
+    let font_size = style.number_radius() * share;
+    draw_centered(center, &text, font_size, style.color.contrasting(), shaper)
 }
 
-fn draw_stamp(center: Point, stamp: Stamp, style: Style, shaper: &dyn TextShaper) -> Vec<Item> {
-    let radius = style.stamp_radius();
+/// Returns the white symbol inside a stamp.
+fn draw_symbol(center: Point, stamp: Stamp, radius: f32, shaper: &dyn TextShaper) -> Option<Item> {
     let at = |x: f32, y: f32| center + point(x, y) * radius;
     let stroke = |path: Path| Item::Stroke {
         path,
@@ -392,9 +391,8 @@ fn draw_stamp(center: Point, stamp: Stamp, style: Style, shaper: &dyn TextShaper
     };
     let letter =
         |text: &str| draw_centered(center, text, radius * STAMP_FONT_SIZE, Color::WHITE, shaper);
-    let mut items = draw_disc(center, radius, stamp.color(), style);
     match stamp {
-        Stamp::Check => items.push(stroke(Path::polyline(&[
+        Stamp::Check => Some(stroke(Path::polyline(&[
             at(-0.42, 0.04),
             at(-0.12, 0.34),
             at(0.44, -0.30),
@@ -402,14 +400,13 @@ fn draw_stamp(center: Point, stamp: Stamp, style: Style, shaper: &dyn TextShaper
         Stamp::Cross => {
             let mut cross = Path::line(at(-0.34, -0.34), at(0.34, 0.34));
             cross.extend(&Path::line(at(0.34, -0.34), at(-0.34, 0.34)));
-            items.push(stroke(cross));
+            Some(stroke(cross))
         }
-        Stamp::Attention => items.extend(letter("!")),
-        Stamp::Question => items.extend(letter("?")),
-        Stamp::Heart => items.push(fill(heart(at))),
-        Stamp::Star => items.push(fill(star(at))),
+        Stamp::Attention => letter("!"),
+        Stamp::Question => letter("?"),
+        Stamp::Heart => Some(fill(heart(at))),
+        Stamp::Star => Some(fill(star(at))),
     }
-    items
 }
 
 fn heart(at: impl Fn(f32, f32) -> Point) -> Path {
@@ -515,6 +512,7 @@ mod tests {
                 width: 4.,
                 filled: false,
                 outlined: false,
+                shadow: false,
             },
         }
     }

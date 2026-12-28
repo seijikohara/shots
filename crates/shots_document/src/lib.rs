@@ -26,6 +26,7 @@ mod path;
 mod redaction;
 mod scene;
 mod sensitive;
+mod shadow;
 mod text;
 mod tool;
 
