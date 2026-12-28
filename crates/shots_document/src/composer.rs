@@ -1,0 +1,238 @@
+//! Combines the image, the backdrop, and the annotations.
+
+use std::sync::Arc;
+
+use crate::{
+    backdrop::{Backdrop, Layer, frame},
+    bitmap::{Bitmap, Pixels},
+    document::{Redactions, State},
+    geometry::Rect,
+    scene::{self, Item},
+    text::TextShaper,
+};
+
+/// The parts of a frame with their positions.
+type Frame = Vec<(Rect, Arc<Bitmap>)>;
+
+/// Creates the instructions for a whole document.
+///
+/// The composer keeps the images that are expensive to compute.
+#[derive(Debug, Default)]
+pub struct Composer {
+    redactions: Redactions,
+    frame: Option<((Backdrop, Rect, Layer), Frame)>,
+}
+
+/// The instructions for a document, from the lowest to the highest layer. The
+/// image itself is between [`below`](Self::below) and [`covers`](Self::covers).
+#[derive(Clone, Debug, Default)]
+pub struct Composition {
+    /// The background that is visible through transparent corners.
+    pub below: Vec<Item>,
+    /// The redactions.
+    pub covers: Vec<Item>,
+    /// The dark parts, the background, and the annotations.
+    pub above: Vec<Item>,
+}
+
+impl Composer {
+    /// Creates a composer without any images.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the instructions to draw the document above the original image
+    /// in a window.
+    pub fn compose(
+        &mut self,
+        state: &State,
+        image: &dyn Pixels,
+        shaper: &dyn TextShaper,
+    ) -> Composition {
+        let covers = self.redactions.items(state, image);
+        let (below, above) = self.surroundings(state, image, shaper);
+        Composition {
+            below,
+            covers,
+            above,
+        }
+    }
+
+    /// Returns the instructions for an exported image. The result contains no
+    /// original pixels of redacted parts and no pixels outside the crop.
+    pub fn export(
+        &mut self,
+        state: &State,
+        image: &dyn Pixels,
+        shaper: &dyn TextShaper,
+    ) -> Vec<Item> {
+        let visible = state.visible_area(image.area().size);
+        let redacted = state.redacted(image, &mut self.redactions);
+        let (mut items, above) = self.surroundings(state, image, shaper);
+        items.push(Item::Image {
+            image: Arc::new(redacted),
+            area: visible,
+        });
+        items.extend(above);
+        items
+    }
+
+    /// Returns the instructions below and above the image.
+    fn surroundings(
+        &mut self,
+        state: &State,
+        image: &dyn Pixels,
+        shaper: &dyn TextShaper,
+    ) -> (Vec<Item>, Vec<Item>) {
+        let visible = state.visible_area(image.area().size);
+        let mut below = Vec::new();
+        let mut above: Vec<Item> = scene::dimming(visible, &state.spotlights())
+            .into_iter()
+            .collect();
+        if let Some(backdrop) = state.backdrop {
+            let layer = if has_transparent_corner(image, visible) {
+                Layer::Below
+            } else {
+                Layer::Above
+            };
+            let target = match layer {
+                Layer::Below => &mut below,
+                Layer::Above => &mut above,
+            };
+            let parts = self.frame((backdrop, visible, layer));
+            target.extend(parts.iter().map(|(area, image)| Item::Image {
+                image: image.clone(),
+                area: *area,
+            }));
+        } else {
+            self.frame = None;
+        }
+        above.extend(
+            state
+                .annotations
+                .iter()
+                .flat_map(|annotation| scene::draw(annotation, shaper)),
+        );
+        (below, above)
+    }
+
+    fn frame(&mut self, key: (Backdrop, Rect, Layer)) -> &Frame {
+        if self.frame.as_ref().is_none_or(|(old, _)| *old != key) {
+            self.frame = None;
+        }
+        let (backdrop, area, layer) = key;
+        let (_, parts) = self
+            .frame
+            .get_or_insert_with(|| (key, frame(backdrop, area, layer)));
+        parts
+    }
+}
+
+/// Returns whether the image already has round corners.
+fn has_transparent_corner(image: &dyn Pixels, visible: Rect) -> bool {
+    let (left, top) = (visible.left() as usize, visible.top() as usize);
+    image
+        .pixel(left, top)
+        .is_some_and(|[.., alpha]| alpha < u8::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Color, Document, Fill, Method, Shape, Style,
+        geometry::{point, rect, size},
+        text::Boxes,
+    };
+
+    const STYLE: Style = Style {
+        color: Color::PALETTE[0],
+        width: 4.,
+        filled: false,
+        outlined: false,
+    };
+    const BACKDROP: Backdrop = Backdrop {
+        fill: Fill::PRESETS[0],
+        padding: 20.,
+        corner_radius: 8.,
+        shadow: true,
+    };
+
+    fn document() -> Document {
+        let mut document = Document::new(size(100., 80.));
+        document.add(
+            Shape::Line {
+                start: point(0., 0.),
+                end: point(50., 50.),
+            },
+            STYLE,
+        );
+        document.add(
+            Shape::Redaction {
+                area: rect(10., 10., 20., 20.),
+                method: Method::Cover,
+            },
+            STYLE,
+        );
+        document
+    }
+
+    #[test]
+    fn an_export_contains_only_the_visible_part_of_the_image() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut document = document();
+        document.set_crop(Some(rect(5., 5., 40., 30.)));
+        let items = Composer::new().export(document.state(), &image, &Boxes);
+        let [Item::Image { image, area }, Item::Stroke { .. }] = items.as_slice() else {
+            panic!("the export has the image and one line: {items:?}");
+        };
+        assert_eq!(*area, rect(5., 5., 40., 30.));
+        assert_eq!((image.width(), image.height()), (40, 30));
+        assert_eq!(image.pixel(10, 10), Some(STYLE.color.to_bgra()));
+    }
+
+    #[test]
+    fn the_backdrop_is_below_an_image_with_transparent_corners() {
+        let mut document = document();
+        document.edit(|state| state.backdrop = Some(BACKDROP));
+        let opaque = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut transparent = opaque.clone();
+        transparent.bytes_mut()[..4].fill(0);
+
+        let mut composer = Composer::new();
+        let parts = |composer: &mut Composer, image: &Bitmap| {
+            let composition = composer.compose(document.state(), image, &Boxes);
+            assert_eq!(composition.covers.len(), 1);
+            (composition.below.len(), composition.above.len())
+        };
+        assert_eq!(parts(&mut composer, &opaque), (0, 5));
+        // The corners of a window are larger than this image.
+        let (below, above) = parts(&mut composer, &transparent);
+        assert!(below > 0);
+        assert_eq!(above, 1);
+    }
+
+    #[test]
+    fn the_frame_is_computed_only_once() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut document = document();
+        document.edit(|state| state.backdrop = Some(BACKDROP));
+        let mut composer = Composer::new();
+        let mut first_image = |document: &Document| {
+            let composition = composer.compose(document.state(), &image, &Boxes);
+            match composition.above.first() {
+                Some(Item::Image { image, .. }) => image.clone(),
+                other => panic!("the backdrop is an image: {other:?}"),
+            }
+        };
+        let first = first_image(&document);
+        assert!(Arc::ptr_eq(&first, &first_image(&document)));
+        document.edit(|state| {
+            state.backdrop = Some(Backdrop {
+                padding: 30.,
+                ..BACKDROP
+            })
+        });
+        assert!(!Arc::ptr_eq(&first, &first_image(&document)));
+    }
+}

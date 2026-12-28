@@ -9,8 +9,8 @@
 //! the changes. It does not contain the pixels, which can be large. The caller
 //! owns them and implements [`Pixels`].
 //!
-//! [`draw`] converts an [`Annotation`] to simple [`Item`]s. The window and the
-//! exported image draw the same items.
+//! A [`Composer`] converts a document to simple [`Item`]s. The window and the
+//! exported image draw the same items, so both look the same.
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +18,7 @@ mod annotation;
 mod backdrop;
 mod bitmap;
 mod color;
+mod composer;
 mod document;
 mod file;
 mod geometry;
@@ -32,6 +33,7 @@ pub use annotation::{Annotation, AnnotationId, Handle, Shape, Stamp, Style};
 pub use backdrop::{Backdrop, Fill, Layer, frame};
 pub use bitmap::{BYTES_PER_PIXEL, Bitmap, Pixels};
 pub use color::{Color, ParseColorError};
+pub use composer::{Composer, Composition};
 pub use document::{Document, Order, Redactions, State};
 pub use file::{Contents, ReadError, read_file, write_file};
 pub use geometry::{Point, Rect, Size, point, rect, size, snap_to_45_degrees, snap_to_square};
