@@ -1,13 +1,16 @@
 //! The window with the settings.
 
+use std::rc::Rc;
+
 use gpui::{
     App, Context, Div, FocusHandle, KeyDownEvent, PathPromptOptions, Render, SharedString,
     Subscription, Window, div, prelude::*, px, size,
 };
-use shots_macos::{Shortcut, set_starts_at_login, starts_at_login};
+use shots_macos::{LoginItemStatus, Shortcut};
 
 use crate::{
     assets::Icon,
+    login_item::{self, LoginItem, MainApp},
     menu_bar,
     settings::{
         AfterCapture, CaptureKind, CaptureSound, Choice, Delay, FileFormat, Resolution, Settings,
@@ -22,14 +25,19 @@ use crate::{
 
 const SIZE: gpui::Size<gpui::Pixels> = size(px(520.), px(520.));
 const LABEL_WIDTH: gpui::Pixels = px(176.);
+/// The name of the setting that starts the app at login.
+pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";
 
 /// The view of the settings.
 pub struct Preferences {
     focus: FocusHandle,
     /// The command that waits for a new shortcut.
     recording: Option<CaptureKind>,
-    starts_at_login: bool,
-    error: Option<SharedString>,
+    pub(super) login_item: Rc<dyn LoginItem>,
+    /// The status of the login item when the window last read it.
+    pub(super) login_status: LoginItemStatus,
+    /// The reason why the last change of the login item failed.
+    pub(super) login_error: Option<SharedString>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -45,14 +53,17 @@ impl Preferences {
         Self {
             focus,
             recording: None,
-            starts_at_login: starts_at_login(),
-            error: None,
+            login_status: MainApp.status(),
+            login_item: Rc::new(MainApp),
+            login_error: None,
             _subscriptions: [
                 follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
-                // The shortcuts must work in the other apps.
                 cx.observe_window_activation(window, |this, window, cx| {
-                    if !window.is_window_active() {
+                    if window.is_window_active() {
+                        this.update_login_status(cx);
+                    } else {
+                        // The shortcuts must work in the other apps.
                         this.stop_recording(cx);
                     }
                 }),
@@ -120,12 +131,49 @@ impl Preferences {
         .detach();
     }
 
+    /// Reads the status of the login item again. The user can change it in the
+    /// System Settings.
+    pub(super) fn update_login_status(&mut self, cx: &mut Context<Self>) {
+        self.login_status = self.login_item.status();
+        cx.notify();
+    }
+
     fn change_login_item(&mut self, is_enabled: bool, cx: &mut Context<Self>) {
-        self.error = set_starts_at_login(is_enabled)
+        self.login_error = login_item::change(&*self.login_item, is_enabled)
             .err()
             .map(|error| error.to_string().into());
-        self.starts_at_login = starts_at_login();
-        cx.notify();
+        self.update_login_status(cx);
+    }
+
+    fn login_row(&self, theme: &Theme, cx: &Context<Self>) -> Div {
+        let preferences = cx.weak_entity();
+        let options = radio_group(
+            LOGIN_ITEM_NAME,
+            &[true, false],
+            self.login_status == LoginItemStatus::On,
+            |is_enabled| if is_enabled { "On" } else { "Off" },
+            theme,
+            move |is_enabled, _, cx| {
+                let _ = preferences.update(cx, |this, cx| this.change_login_item(is_enabled, cx));
+            },
+        )
+        .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
+        let note = match (&self.login_error, self.login_status) {
+            (Some(error), _) => Some((error.clone(), theme.critical)),
+            // The text fits on one line of the window.
+            (None, LoginItemStatus::Blocked) => Some((
+                "macOS blocks the start. Select On, and allow Shots in the System Settings.".into(),
+                theme.text_muted,
+            )),
+            (None, LoginItemStatus::Off | LoginItemStatus::On) => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .py_3()
+            .child(row(LOGIN_ITEM_NAME, theme, options))
+            .children(note.map(|(text, color)| div().text_color(color).child(text)))
     }
 
     fn shortcut_row(
@@ -209,17 +257,6 @@ impl Render for Preferences {
             .into_iter()
             .map(|kind| self.shortcut_row(kind, &settings, &theme, cx))
             .collect();
-        let preferences = cx.weak_entity();
-        let login = radio_group(
-            "Start at login",
-            &[true, false],
-            self.starts_at_login,
-            |is_enabled| if is_enabled { "On" } else { "Off" },
-            &theme,
-            move |is_enabled, _, cx| {
-                let _ = preferences.update(cx, |this, cx| this.change_login_item(is_enabled, cx));
-            },
-        );
         let folder = settings.save_folder();
         let folder_name = folder.file_name().unwrap_or_default().to_string_lossy();
         let folder_button = Button::new("folder", folder_name.into_owned())
@@ -277,19 +314,7 @@ impl Render for Preferences {
                         |settings, choice: Resolution| settings.resolution = choice,
                     )),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .py_3()
-                    .child(row("Start at login", &theme, login))
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|error| div().text_color(theme.critical).child(error)),
-                    ),
-            )
+            .child(self.login_row(&theme, cx))
             .child(div().flex_1())
             .child(div().text_color(theme.text_muted).child(version))
     }
