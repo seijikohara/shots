@@ -146,19 +146,21 @@ The [user guide](docs/guide.md) explains all tools, the settings, and all keyboa
 
 | State | Measurement | Value |
 | --- | --- | --- |
-| In the menu bar after the start | Memory | 14 MB |
+| In the menu bar after the start | Memory | 20 to 23 MB |
 | In the menu bar after several screenshots | Memory | 31 to 42 MB |
-| In the menu bar | CPU time in 10.7 s | 1.3 ms |
+| In the menu bar | CPU time in 75 s | Less than 10 ms |
 | Selection of an area on three displays | Memory | 379 MB |
-| Selection of an area on three displays | Time until all displays show the selection | 193 to 230 ms |
+| Selection of an area on three displays | Time from the shortcut to the selection on all displays | 201 to 367 ms |
 | Editor with a screenshot of 3840 × 2160 pixels | Memory | 166 MB |
 
-The values come from a release build on December 29, 2026. These conditions apply:
+The values come from release builds on December 29 and 30, 2026. These conditions apply:
 
 - **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5.
 - **Displays:** Two displays with 3840 × 2160 pixels and one display with 2560 × 1600 pixels.
 - **Memory:** The physical footprint that the command `footprint` reports.
-- **Time:** A test program sends the command to the app. The time does not include the delay of the keyboard.
+- **Time:** A script sent the key events of the shortcut four times. The first selection after the start took the longest time.
+- **Memory after the start, CPU time, and time:** These values come from the app.
+- **Other values:** These values come from a test program that contains the code of the app.
 
 ## Limits
 
