@@ -12,6 +12,7 @@ pub mod fixtures;
 pub mod actions;
 pub mod assets;
 pub mod capture;
+pub mod login_item;
 pub mod menu_bar;
 pub mod output;
 pub mod painter;

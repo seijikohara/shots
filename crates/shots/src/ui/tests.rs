@@ -1,22 +1,26 @@
 //! Tests of the windows with simulated input.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    Entity, HeadlessAppContext, Modifiers, MouseButton, NoopTextSystem, Pixels, Point,
+    App, Entity, HeadlessAppContext, Modifiers, MouseButton, NoopTextSystem, Pixels, Point,
     TestAppContext, VisualTestContext, point, px, size,
 };
 use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
-use shots_macos::{decode, encode};
+use shots_macos::{LoginItemStatus, decode, encode};
 
 use crate::{
     actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool},
     assets::Assets,
     fixtures,
+    login_item::fake::FakeLoginItem,
     output::Job,
     settings::{FileFormat, Resolution, Settings},
     theme::Theme,
-    ui::{editor::Editor, preferences::Preferences},
+    ui::{
+        editor::Editor,
+        preferences::{LOGIN_ITEM_NAME, Preferences},
+    },
 };
 
 /// A window that shows the fixture at a zoom of 50 % of its pixels.
@@ -29,6 +33,13 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
     point(px(ORIGIN.0 + x), px(ORIGIN.1 + y))
 }
 
+/// Sets the state that every window needs.
+fn init(cx: &mut App) {
+    cx.set_global(Theme::dark());
+    cx.set_global(Settings::default());
+    actions::init(cx);
+}
+
 fn open(state: State, cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
     open_file(state, None, cx)
 }
@@ -38,11 +49,7 @@ fn open_file(
     file: Option<PathBuf>,
     cx: &mut TestAppContext,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
-    cx.update(|cx| {
-        cx.set_global(Theme::dark());
-        cx.set_global(Settings::default());
-        actions::init(cx);
-    });
+    cx.update(init);
     let window = cx.open_window(WINDOW, |window, cx| {
         Editor::new(fixtures::screenshot(), state, file, window, cx)
     });
@@ -282,11 +289,7 @@ fn compare_with_export(state: State) -> Option<(f32, f32)> {
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
         gpui_platform::current_headless_renderer()
     });
-    cx.update(|cx| {
-        cx.set_global(Theme::dark());
-        cx.set_global(Settings::default());
-        actions::init(cx);
-    });
+    cx.update(init);
     let shown = state.clone();
     let window = cx
         .open_window(WINDOW, |window, cx| {
@@ -634,6 +637,99 @@ fn a_command_closes_the_settings(cx: &mut TestAppContext) {
     preferences.dispatch_action(CloseWindow);
     preferences.run_until_parked();
     assert_eq!(preferences.windows().len(), 1, "the editor stays open");
+}
+
+// The login item
+
+/// Opens the settings with a login item that exists only in the test.
+fn open_settings(
+    item: FakeLoginItem,
+    cx: &mut TestAppContext,
+) -> (
+    Rc<FakeLoginItem>,
+    Entity<Preferences>,
+    &mut VisualTestContext,
+) {
+    cx.update(init);
+    let window = cx.open_window(WINDOW, Preferences::new);
+    let preferences = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let item = Rc::new(item);
+    preferences.update(cx, |preferences, cx| {
+        preferences.login_item = item.clone();
+        preferences.update_login_status(cx);
+    });
+    cx.run_until_parked();
+    (item, preferences, cx)
+}
+
+/// Clicks one of the two options of the login item.
+fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    // "On" is the first option, and "Off" is the last one.
+    let x = if is_enabled {
+        options.left() + px(12.)
+    } else {
+        options.right() - px(12.)
+    };
+    cx.simulate_click(point(x, options.center().y), Modifiers::default());
+}
+
+fn login_status(preferences: &Entity<Preferences>, cx: &VisualTestContext) -> LoginItemStatus {
+    preferences.read_with(cx, |preferences, _| preferences.login_status)
+}
+
+#[gpui::test]
+fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
+    let (item, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+
+    // A click on the selected option changes nothing.
+    click_login_item(false, cx);
+    click_login_item(true, cx);
+    click_login_item(true, cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+
+    click_login_item(false, cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+    assert_eq!(*item.calls.borrow(), ["add", "remove"]);
+}
+
+#[gpui::test]
+fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
+    let item = FakeLoginItem {
+        error: Some("Operation not permitted"),
+        ..FakeLoginItem::default()
+    };
+    let (_, preferences, cx) = open_settings(item, cx);
+    let error = |cx: &VisualTestContext| {
+        preferences.read_with(cx, |preferences, _| preferences.login_error.clone())
+    };
+
+    click_login_item(true, cx);
+    assert_eq!(
+        error(cx).as_deref(),
+        Some("the login item did not change: Operation not permitted")
+    );
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+
+    // The next change that succeeds removes the text.
+    click_login_item(false, cx);
+    assert_eq!(error(cx), None);
+}
+
+#[gpui::test]
+fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
+    let (item, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::On), cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+
+    cx.deactivate_window();
+    item.status.set(LoginItemStatus::Blocked);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Blocked);
+
+    click_login_item(true, cx);
+    assert_eq!(*item.calls.borrow(), ["show_system_settings"]);
 }
 
 #[gpui::test]

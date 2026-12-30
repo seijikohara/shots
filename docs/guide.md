@@ -175,9 +175,14 @@ To open the settings, select **Settings…** in the menu of Shots or press <kbd>
 | Save to | **Desktop** | The folder for saved images |
 | File format | **PNG**, JPEG, HEIC, PDF | The format of saved and dragged images |
 | Resolution | **All pixels**, 1x | With **1x**, an image from a Retina display has half the width and half the height |
-| Start at login | On, **Off** | Shots starts when you log in |
+| Start at login | On, **Off** | macOS starts Shots when you log in |
 
 Bold values are the defaults.
+
+While **Start at login** is on, the System Settings list Shots in the login items.
+If you remove it there, the setting changes to **Off**.
+macOS asks for a new [approval](../README.md#approve-the-app) after each update.
+Start the app once after an update and approve it, so that it can start at the next login.
 
 ### Use the shortcuts of macOS
 

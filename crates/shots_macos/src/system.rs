@@ -9,10 +9,7 @@ use objc2::{AnyThread as _, MainThreadMarker};
 use objc2_app_kit::{NSEvent, NSRunningApplication, NSScreen, NSSound, NSWorkspace};
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSArray, NSBundle, NSComparisonResult, NSString, NSURL};
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use shots_document::{Point, point};
-
-use crate::Error;
 
 /// The page of the System Settings with the permission to record the screen.
 const SCREEN_ACCESS_SETTINGS: &str =
@@ -120,31 +117,6 @@ pub fn pointer_position() -> Option<Point> {
     // The y axis of AppKit points up.
     let y = main_screen.frame().size.height - position.y;
     Some(point(position.x as f32, y as f32))
-}
-
-/// Returns whether macOS starts the app when the user logs in.
-pub fn starts_at_login() -> bool {
-    // SAFETY: The methods have no preconditions.
-    unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
-}
-
-/// Changes whether macOS starts the app when the user logs in.
-///
-/// # Errors
-///
-/// Returns an error if the app is not in a bundle or if the user disabled the
-/// login item in the System Settings.
-pub fn set_starts_at_login(is_enabled: bool) -> Result<(), Error> {
-    // SAFETY: The methods have no preconditions.
-    unsafe {
-        let service = SMAppService::mainAppService();
-        if is_enabled {
-            service.registerAndReturnError()
-        } else {
-            service.unregisterAndReturnError()
-        }
-    }
-    .map_err(|error| Error::LoginItem(error.localizedDescription().to_string()))
 }
 
 #[cfg(test)]
