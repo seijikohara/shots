@@ -9,6 +9,7 @@ mod convert;
 mod defaults;
 mod error;
 mod hotkey;
+mod login_item;
 mod memory;
 mod quit;
 mod recognition;
@@ -23,6 +24,9 @@ pub use codec::{Encoding, decode, encode, encode_pdf};
 pub use defaults::{read_text, write_text};
 pub use error::Error;
 pub use hotkey::{HotKeyError, HotKeys, Shortcut};
+pub use login_item::{
+    LoginItemStatus, add_login_item, login_item_status, open_login_item_settings, remove_login_item,
+};
 pub use memory::ImageAllocator;
 pub use quit::{allow_quit, protect_unsaved_windows};
 pub use recognition::{TextLine, find_private_areas, recognize_text};
@@ -30,8 +34,7 @@ pub use render::render;
 pub use status_item::{MenuEntry, StatusItem};
 pub use system::{
     file_from_url, has_screen_access, open_screen_access_settings, play_capture_sound,
-    pointer_position, request_screen_access, reveal_in_finder, set_starts_at_login,
-    show_earlier_instance, starts_at_login,
+    pointer_position, request_screen_access, reveal_in_finder, show_earlier_instance,
 };
 pub use text::CoreTextShaper;
 pub use window::{NativeWindow, free_closed_windows, pointer_display};
