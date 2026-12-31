@@ -210,8 +210,10 @@ pub fn select(purpose: Purpose, target: Target, display: u32, picture: Picture, 
     match (purpose, target) {
         (Purpose::Text, _) => copy_text(&picture, area, cx),
         (Purpose::Scroll, _) => {
+            let executor = cx.background_executor().clone();
             let capture = async move {
-                let capture = AreaCapture::new(display, area).await?;
+                let wait = async |time| executor.timer(time).await;
+                let capture = AreaCapture::new(display, area, wait).await?;
                 Ok(async move || capture.capture().await)
             };
             record_scroll(capture, LastArea { display, area }, picture.scale(), cx);

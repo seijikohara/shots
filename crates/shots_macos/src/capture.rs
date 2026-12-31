@@ -1,6 +1,6 @@
 //! Takes pictures of the displays and of single windows.
 
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 use block2::RcBlock;
 use futures_channel::oneshot;
@@ -29,8 +29,10 @@ const MENU_LEVEL: isize = 101;
 const MIN_WINDOW_SIZE: f32 = 24.;
 
 /// The number of times that the app reads the list of apps to find itself. The
-/// second list helps if the first one is older than the first window of the app.
-const LIST_ATTEMPTS: usize = 2;
+/// first list can be older than the first window of the app.
+const LIST_ATTEMPTS: usize = 11;
+/// The time between two attempts. All attempts together wait for one second.
+const LIST_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A picture with the resolution of its display.
 #[derive(Clone, Debug)]
@@ -179,12 +181,19 @@ impl AreaCapture {
     /// identifier `display`. Open a window of this app before the call, so that
     /// macOS lists this app.
     ///
+    /// `wait` returns after the given time. The function waits for at most one
+    /// second until macOS lists this app.
+    ///
     /// # Errors
     ///
     /// Returns an error if the app has no access, if the display is not
     /// connected, if the area is too small, or if macOS does not list this app.
-    pub async fn new(display: u32, area: Rect) -> Result<Self, Error> {
-        let (content, apps) = find_in_list(shareable_content, own_apps).await?;
+    pub async fn new(
+        display: u32,
+        area: Rect,
+        wait: impl AsyncFn(Duration),
+    ) -> Result<Self, Error> {
+        let (content, apps) = find_in_list(shareable_content, own_apps, wait).await?;
         // SAFETY: The method has no preconditions.
         let screen = unsafe { content.displays() }
             .iter()
@@ -219,13 +228,17 @@ impl AreaCapture {
     }
 }
 
-/// Reads a list until it contains this app. The second value is the result of
-/// `find`.
+/// Reads a list until it contains this app, and waits between two attempts. The
+/// second value is the result of `find`.
 async fn find_in_list<L, T>(
     read: impl AsyncFn() -> Result<L, Error>,
     find: impl Fn(&L) -> Vec<T>,
+    wait: impl AsyncFn(Duration),
 ) -> Result<(L, Vec<T>), Error> {
-    for _ in 0..LIST_ATTEMPTS {
+    for attempt in 0..LIST_ATTEMPTS {
+        if attempt > 0 {
+            wait(LIST_INTERVAL).await;
+        }
         let list = read().await?;
         let found = find(&list);
         if !found.is_empty() {
@@ -446,15 +459,28 @@ mod tests {
 
     #[test]
     fn a_repeated_picture_needs_the_entry_of_this_app() {
-        let find = |lists: [Result<&'static [u32], Error>; 2]| {
-            let lists = std::cell::RefCell::new(lists.into_iter());
-            let read = async || lists.borrow_mut().next().unwrap();
-            block_on(find_in_list(read, |list| list.to_vec())).map(|(_, found)| found)
+        // Returns the entries and the time until the list contains one. macOS lists
+        // the app after the time `start`.
+        let find = |start: Duration| {
+            let time = Cell::new(Duration::ZERO);
+            let read = async || Ok(if time.get() < start { vec![] } else { vec![7] });
+            let wait = async |duration| time.set(time.get() + duration);
+            let result = block_on(find_in_list(read, Vec::clone, wait));
+            (result.map(|(_, found)| found), time.get())
         };
-        assert_eq!(find([Ok(&[7]), Ok(&[8])]).unwrap(), [7]);
-        assert_eq!(find([Ok(&[]), Ok(&[8])]).unwrap(), [8]);
-        assert!(matches!(find([Ok(&[]), Ok(&[])]), Err(Error::NotListed)));
-        let result = find([Err(Error::NoScreenAccess), Ok(&[8])]);
+        for milliseconds in [0, 100, 500, 1_000] {
+            let start = Duration::from_millis(milliseconds);
+            let (result, time) = find(start);
+            assert_eq!((result.unwrap(), time), (vec![7], start));
+        }
+        let (result, time) = find(Duration::from_secs(5));
+        assert!(matches!(result, Err(Error::NotListed)));
+        assert_eq!(time, Duration::from_secs(1));
+
+        // Another attempt does not help without access.
+        let read = async || Err::<Vec<u32>, _>(Error::NoScreenAccess);
+        let wait = async |_| unreachable!();
+        let result = block_on(find_in_list(read, Vec::clone, wait));
         assert!(matches!(result, Err(Error::NoScreenAccess)));
     }
 
