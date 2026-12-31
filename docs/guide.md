@@ -56,16 +56,27 @@ You can set a shortcut for the command in the [settings](#change-the-settings).
 Parts that do not move, such as a header, a footer, or a scrollbar, occur only once in the image.
 A part that covers more than a quarter of the height at an edge can leave marks. Select an area without the part.
 
-Shots stops in some situations. A message shows the reason, and you get the image up to the last clear position:
+If the panel shows **Position lost**, scroll back slowly until the panel shows the height again. Then continue.
+
+Shots loses the position in some situations:
 
 | Situation | Solution |
 | --- | --- |
-| Two pictures have no common part | Scroll more slowly |
+| Between two pictures, the content moves by more than half of the visible height | Scroll more slowly |
 | The content repeats exactly, such as empty rows of a table | Select a larger area that contains other content |
-| An animation or a video fills most of the area | Select an area without the animation |
-| The image has 15,000 rows or 67 million pixels | Continue with a second capture |
-| The content does not move for 60 s | Start again |
+| The area contains almost no content, such as a gap that is higher than the area | Select a larger area |
+| An animation, a video, a floating button, or a highlight below the pointer changes the content | Select an area without the part |
 
+Shots stops in other situations. A message shows the reason:
+
+| Situation | Solution |
+| --- | --- |
+| The image has 15,000 rows or 67 million pixels | Continue with a second capture |
+| The image does not become longer for 60 s | Start again |
+
+- **Header and footer:** The visible height does not include a header or a footer that stays.
+- **Incomplete image:** If the capture ends without a clear position, the image ends at the last clear position. A message shows the reason.
+- **Equal rows:** On a page with many equal rows, such as a log, the image can miss rows without a message. Scroll slowly, and check the image.
 - **Direction:** The image starts at the first position. If you scroll up, the image does not become longer.
 - **Windows of Shots:** The image never contains a window of Shots.
 
@@ -252,7 +263,7 @@ To use them for Shots:
 | A shortcut does nothing | Another app uses the same shortcut. Set another one in the settings. |
 | The icon is not in the menu bar | The menu bar has too little space. Close another app, or open Shots again to see the settings. |
 | A window is black in the screenshot | The app protects its content. Shots cannot change this behavior. |
-| A capture while you scroll ends early | The message contains the reason. Read [Capture a long page](#capture-a-long-page). |
+| The image of a long page is incomplete | The message contains the reason. Read [Capture a long page](#capture-a-long-page). |
 | A menu closes before the capture | Use **Capture in 5 s**, and open the menu during the countdown. |
 
 If the solution does not help, [open an issue](https://github.com/seijikohara/shots/issues).

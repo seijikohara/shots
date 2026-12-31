@@ -170,7 +170,7 @@ The values come from release builds on December 29 and 30, 2026. These condition
 - **Pixelated text:** A program can calculate text from a pixelated or blurred area. Use **Cover** for text.
 - **Editable documents:** A `.shots` file contains the original image, also below a redaction. To share an editable document, [save a copy without the hidden content](docs/guide.md#share-an-editable-document).
 - **Protected content:** macOS hides the windows of some apps, such as video players with copy protection. Their area is black or missing.
-- **Long pages:** You scroll the page yourself. An image has at most 15,000 rows of pixels. Shots stops early in [some situations](docs/guide.md#capture-a-long-page), such as an exact repetition of the content.
+- **Long pages:** You scroll the page yourself, and an image has at most 15,000 rows of pixels. Shots loses the position in [some situations](docs/guide.md#capture-a-long-page), such as a movement by more than half of the height of the area.
 - **Not included:** Shots does not record video or upload images.
 
 ## Prior art
