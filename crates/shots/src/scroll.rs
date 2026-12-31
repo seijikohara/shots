@@ -45,12 +45,28 @@ pub struct Recording {
     pub reason: Option<Reason>,
     /// Explains why the image does not contain the last pictures.
     pub unclear: Option<Unclear>,
+    /// Whether rows can be missing because many rows look the same.
+    pub can_miss_rows: bool,
 }
 
 impl Recording {
     /// Returns a message if the user did not end the capture, or if a part of
-    /// the content is missing.
+    /// the content is missing or can be missing.
     pub fn warning(&self) -> Option<String> {
+        const REPETITION: &str = "Rows can be missing, because many rows look the same. \
+            Scroll slowly or select a larger area";
+        let repetition = self.can_miss_rows.then_some(REPETITION);
+        let messages: Vec<String> = self
+            .end_message()
+            .into_iter()
+            .chain(repetition.map(str::to_owned))
+            .collect();
+        (!messages.is_empty()).then(|| messages.join(". "))
+    }
+
+    /// Returns a message if the user did not end the capture, or if the image
+    /// does not contain the last pictures.
+    fn end_message(&self) -> Option<String> {
         const INCOMPLETE: &str = "The image ends at the last clear position";
         match (&self.reason, self.unclear) {
             (None, None) => None,
@@ -118,11 +134,13 @@ pub async fn record(
             break Some(Reason::Idle);
         }
     };
+    let can_miss_rows = stitcher.can_miss_rows();
     let image = executor.spawn(async move { stitcher.finish() }).await;
     Ok(Recording {
         picture: Picture::new(image, scale),
         reason,
         unclear,
+        can_miss_rows,
     })
 }
 
@@ -134,7 +152,7 @@ mod tests {
     };
 
     use gpui::TestAppContext;
-    use shots_document::{Pixels as _, rect};
+    use shots_document::{Bitmap, Pixels as _, rect};
 
     use super::*;
     use crate::fixtures;
@@ -231,6 +249,41 @@ mod tests {
         let recording = take(&output);
         assert!(matches!(recording.reason, Some(Reason::Idle)));
         assert_eq!(recording.warning().as_deref(), Some(WARNING));
+    }
+
+    #[gpui::test]
+    fn rows_that_look_the_same_cause_a_warning(cx: &mut TestAppContext) {
+        const REPETITION: &str = "Rows can be missing, because many rows look the same. \
+            Scroll slowly or select a larger area";
+        // The page contains the same content three times.
+        let content = fixtures::screenshot().cropped(rect(0., 0., WIDTH as f32, HEIGHT as f32));
+        let page = Bitmap::new(WIDTH, 3 * HEIGHT, content.bytes().repeat(3)).unwrap();
+        let tops = Cell::new(0);
+        let capture = async move || {
+            let top = tops.replace(tops.get() + 100).min(300);
+            Ok(Capture {
+                image: page.cropped(rect(0., top as f32, WIDTH as f32, HEIGHT as f32)),
+                scale: 2.,
+            })
+        };
+        let (end, status, output) = start(capture, cx);
+        wait(5, cx);
+        assert!(!status.get().is_lost);
+        end.send(()).unwrap();
+        cx.run_until_parked();
+        let recording = take(&output);
+        assert_eq!(recording.picture.height(), 2 * HEIGHT);
+        assert_eq!(recording.warning().as_deref(), Some(REPETITION));
+
+        let recording = Recording {
+            unclear: Some(Unclear::NoOverlap),
+            ..recording
+        };
+        let expected = format!(
+            "The image ends at the last clear position: \
+             the content moved too far. Scroll more slowly. {REPETITION}"
+        );
+        assert_eq!(recording.warning(), Some(expected));
     }
 
     #[gpui::test]

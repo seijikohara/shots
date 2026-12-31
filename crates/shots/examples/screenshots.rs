@@ -35,6 +35,7 @@ use shots::{
         permission::Permission,
         preferences::Preferences,
         scroll_panel::{self, ScrollPanel},
+        toast::{self, Toast},
     },
 };
 use shots_document::{PrivateWords, State, Tool};
@@ -190,6 +191,17 @@ fn main() -> Result<()> {
                 ScrollPanel::new(status)
             })?;
         }
+        let message = "Saved Shots 2026-12-31 at 10.00.00.png. Click to show it in the Finder. \
+            The image ends at the last clear position: the content moved too far. \
+            Scroll more slowly. Rows can be missing, because many rows look the same. \
+            Scroll slowly or select a larger area";
+        output.window(
+            "message-light",
+            Theme::light,
+            toast::ERROR_SIZE,
+            [],
+            |_, _| Toast::new(message.into(), None),
+        )?;
         // The window closes immediately if the terminal can record the screen.
         let permission = size(px(460.), px(330.));
         let result = output.window(
