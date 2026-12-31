@@ -414,13 +414,8 @@ impl<'a> Difference<'a> {
         for &(row, column) in samples {
             match self.compare(row, column, distance) {
                 Match::Equal => continue,
-                Match::Marked { is_lighter } => {
-                    if !marks.add(is_lighter) {
-                        return false;
-                    }
-                    continue;
-                }
-                Match::Different => {}
+                Match::Marked { is_lighter } if marks.add(is_lighter) => continue,
+                Match::Marked { .. } | Match::Different => {}
             }
             errors += 1;
             if last_row != Some(row) && !self.is_covered(row, column, distance) {
@@ -490,9 +485,13 @@ impl<'a> Difference<'a> {
         for &(old_row, column) in common_edges(&self.old_edges, -distance, height) {
             compare(old_row.wrapping_add_signed(-distance), column);
         }
+        // Other changes than the marks are differences. A small text in a bar that
+        // stays can change with each picture.
         let mut all_marks = Marks::default();
-        if !marks.into_iter().flatten().all(|mark| all_marks.add(mark)) {
-            return None;
+        for (is_equal, mark) in rows.iter_mut().zip(marks) {
+            if mark.is_some_and(|is_lighter| !all_marks.add(is_lighter)) {
+                *is_equal = Some(false);
+            }
         }
         let count = rows.iter().flatten().count();
         let different = rows.iter().flatten().filter(|is_equal| !**is_equal).count();
@@ -1952,6 +1951,32 @@ mod tests {
             }
             assert_eq!(stitcher.height(), 19 * 30 + TALL);
         }
+    }
+
+    #[test]
+    fn a_small_text_that_changes_in_a_footer_does_not_hide_the_position() {
+        const TALL: usize = 400;
+        const FOOTER: usize = 24;
+        const DIGITS: [u8; 4] = [130, 130, 130, 255];
+        let page = similar_rows(Content::Table, 1);
+        let picture = |step: u32| {
+            let mut picture = part(&page, step as usize * 10, TALL);
+            let top = TALL - FOOTER;
+            paint(&mut picture, 0, top, WIDTH, FOOTER, [235, 235, 235, 255]);
+            write(&mut picture, 8, top + 8, 60, 901);
+            // A line number with pale digits changes with each movement.
+            let mut random = random(300 + step);
+            for x in (88..136).step_by(6) {
+                let (y, height) = (random(4..7), random(3..9));
+                paint(&mut picture, x, top + y, random(2..6), height, DIGITS);
+            }
+            picture
+        };
+        let mut stitcher = Stitcher::new(picture(0));
+        for step in 1..20 {
+            assert_eq!(stitcher.add(picture(step)), Ok(Step::Moved), "{step}");
+        }
+        assert_eq!(stitcher.height(), 19 * 10 + TALL);
     }
 
     #[test]
