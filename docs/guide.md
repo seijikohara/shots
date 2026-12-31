@@ -54,7 +54,7 @@ Below the loupe, you see the position or the size of the area in pixels, and the
 You can set a shortcut for the command in the [settings](#change-the-settings).
 
 Parts that do not move, such as a header, a footer, or a scrollbar, occur only once in the image.
-A part that covers more than a quarter of the height at an edge can leave marks. Select an area without the part.
+A header or a footer can be translucent if it blurs the content below it and covers at most a quarter of the height.
 
 If the panel shows **Position lost**, scroll back slowly until the panel shows the height again. Then continue.
 
@@ -66,6 +66,7 @@ Shots loses the position in some situations:
 | The content repeats exactly, such as empty rows of a table | Select a larger area that contains other content |
 | The area contains almost no content, such as a gap that is higher than the area | Select a larger area |
 | An animation, a video, a floating button, or a highlight below the pointer changes the content | Select an area without the part |
+| A translucent header or footer shows sharp content, or it covers more than a quarter of the height | Select an area without the part |
 
 Shots stops in other situations. A message shows the reason:
 

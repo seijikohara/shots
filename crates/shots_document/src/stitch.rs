@@ -28,6 +28,13 @@ const TOLERANCE: u16 = 4 * LEVEL;
 /// without content. It does not show a movement. A mark below the pointer
 /// changes the differences by a smaller value.
 const MIN_EDGE: u16 = 8 * LEVEL;
+/// The largest change of the difference to the cell above in a translucent bar.
+/// The content below the bar changes its colors, but blurred content has no
+/// sharp edges.
+const MAX_BAR_CHANGE: u16 = 48 * LEVEL;
+/// The largest height of a translucent bar as a part of the height. Content with
+/// pale colors can also have small changes.
+const MAX_TRANSLUCENT_BAR: f32 = 1. / 4.;
 /// The number of rows with content that show a position.
 const MIN_ROWS: usize = 8;
 /// The largest part of the moved cells without a match. A bar above the content
@@ -215,6 +222,8 @@ struct Shift {
     /// The rows without any bar. The range can also exclude content that is equal
     /// in both pictures.
     content: Range<usize>,
+    /// Whether a translucent bar hides a part of the common content.
+    is_below_translucent_bar: bool,
 }
 
 impl Shift {
@@ -247,7 +256,9 @@ struct Difference<'a> {
     columns: usize,
     /// Whether the content of each cell changed.
     changed: Vec<bool>,
-    /// The rows between the upper bar and the lower bar.
+    /// The rows from the first change to the last change.
+    changed_rows: Range<usize>,
+    /// The changed rows without the parts that can be translucent bars.
     rows: Range<usize>,
     /// Whether each cell contains a part of a bar or of a floating button.
     covered: Vec<bool>,
@@ -266,6 +277,7 @@ impl<'a> Difference<'a> {
         let is_changed = |line: &[bool]| line[..columns].contains(&true);
         let start = lines().position(is_changed)?;
         let end = lines().rposition(is_changed)? + 1;
+        let rows = without_translucent_bars(old, new, start..end, columns);
         let edges = |frame: &Frame| {
             frame
                 .edges(1..new.image.height(), columns)
@@ -276,8 +288,9 @@ impl<'a> Difference<'a> {
             old,
             new,
             columns,
-            covered: covered_cells(new, &changed, start..end),
-            rows: start..end,
+            covered: covered_cells(new, &changed, rows.clone()),
+            changed_rows: start..end,
+            rows,
             old_edges: edges(old),
             new_edges: edges(new),
             changed,
@@ -341,17 +354,23 @@ impl<'a> Difference<'a> {
         let mut rows: Vec<Option<bool>> = vec![None; height];
         // The rows without the bars that hide a part of the common content.
         let mut visible = 0..height;
+        let mut is_below_translucent_bar = false;
         let mut compare = |row: usize, column: usize| {
             let is_equal = self.is_equal(row, column, distance);
             let old_row = row.wrapping_add_signed(distance);
             if is_equal || !self.is_covered(row, column, distance) {
                 rows[row] = Some(is_equal && rows[row].unwrap_or(true));
             } else {
-                if row.min(old_row) < self.rows.start {
-                    visible.start = self.rows.start;
+                let (first, last) = (row.min(old_row), row.max(old_row));
+                // The end of a translucent bar is at the last different cell or below it.
+                if first < self.rows.start {
+                    visible.start = visible.start.max(first + 1).max(self.changed_rows.start);
+                    // The first changed row has a part of an opaque bar above it.
+                    is_below_translucent_bar |= first > self.changed_rows.start;
                 }
-                if row.max(old_row) >= self.rows.end {
-                    visible.end = self.rows.end;
+                if last >= self.rows.end {
+                    visible.end = visible.end.min(last).min(self.changed_rows.end);
+                    is_below_translucent_bar |= last < self.changed_rows.end;
                 }
             }
             is_equal
@@ -374,8 +393,35 @@ impl<'a> Difference<'a> {
         is_match.then(|| Shift {
             distance,
             visible,
-            content: self.rows.clone(),
+            content: self.content(distance),
+            is_below_translucent_bar,
         })
+    }
+
+    /// Returns the rows without any bar if the pictures have `distance` rows
+    /// between them. Pale content at the edge of the area is not a bar if it moves.
+    fn content(&self, distance: isize) -> Range<usize> {
+        let (upper, lower) = if distance > 0 {
+            (self.new, self.old)
+        } else {
+            (self.old, self.new)
+        };
+        let distance = distance.unsigned_abs();
+        // Compares the common row of the pictures that is `row` in one of them.
+        let has_bar = |row: usize, upper_row: usize| {
+            (0..self.columns).any(|column| {
+                let level = upper.level(upper_row, column);
+                let other_level = lower.level(upper_row + distance, column);
+                self.is_changed(row, column) && level.abs_diff(other_level) > TOLERANCE
+            })
+        };
+        let start = (self.changed_rows.start..self.rows.start)
+            .rfind(|&row| has_bar(row, row))
+            .map_or(self.changed_rows.start, |row| row + 1);
+        let end = (self.rows.end..self.changed_rows.end)
+            .find(|&row| has_bar(row, row - distance))
+            .unwrap_or(self.changed_rows.end);
+        start..end
     }
 
     /// Returns whether the content stayed, and only an insertion point or a small
@@ -432,6 +478,35 @@ impl<'a> Difference<'a> {
     }
 }
 
+/// Removes the translucent bars at the upper edge and at the lower edge from
+/// the changed `rows`.
+///
+/// The colors of a translucent bar change with the content below it, but the
+/// edges in the bar stay. The function compares the first `columns`.
+fn without_translucent_bars(
+    old: &Frame,
+    new: &Frame,
+    rows: Range<usize>,
+    columns: usize,
+) -> Range<usize> {
+    let height = new.image.height();
+    let largest_bar = (MAX_TRANSLUCENT_BAR * height as f32) as usize;
+    let is_content = |&row: &usize| {
+        (0..columns).any(|column| {
+            let change = new.step(row, column) - old.step(row, column);
+            change.unsigned_abs() > MAX_BAR_CHANGE.into()
+        })
+    };
+    // The first row of a picture has no step.
+    let mut candidates = rows.start.max(1)..rows.end;
+    let Some(first) = candidates.clone().find(is_content) else {
+        return rows;
+    };
+    // The content above the first row of the lower bar changes the step of the row.
+    let end = candidates.rfind(is_content).unwrap_or(first);
+    rows.start.max(first.min(largest_bar))..rows.end.min(end.max(height - largest_bar))
+}
+
 /// Returns the edges that are also inside the other picture, which starts
 /// `distance` rows above.
 fn common_edges(edges: &[(usize, usize)], distance: isize, height: usize) -> &[(usize, usize)] {
@@ -481,14 +556,27 @@ fn movement(old: &Frame, new: &Frame, is_moving: impl Fn(usize) -> bool) -> Move
         return Movement::Same;
     };
     let largest = (new.image.height() as f32 * MAX_MOVEMENT) as isize;
-    let mut shifts = (-largest..=largest)
-        .filter(|distance| *distance != 0)
-        .filter_map(|distance| difference.shift(distance));
-    match (shifts.next(), shifts.next()) {
-        (Some(shift), None) => Movement::By(shift),
-        (Some(_), Some(_)) => Movement::Unclear(Unclear::Repetition),
-        (None, _) if difference.is_small(is_moving) => Movement::Small,
-        (None, _) => {
+    // A match of all rows excludes a match with a translucent bar.
+    let (mut shifts, mut translucent) = (Vec::new(), Vec::new());
+    let distances = (-largest..=largest).filter(|distance| *distance != 0);
+    for shift in distances.filter_map(|distance| difference.shift(distance)) {
+        if shift.is_below_translucent_bar {
+            translucent.push(shift);
+        } else {
+            shifts.push(shift);
+        }
+        if shifts.len() > 1 {
+            break;
+        }
+    }
+    if shifts.is_empty() {
+        shifts = translucent;
+    }
+    match shifts.len() {
+        1 => Movement::By(shifts.remove(0)),
+        2.. => Movement::Unclear(Unclear::Repetition),
+        0 if difference.is_small(is_moving) => Movement::Small,
+        0 => {
             let rows = difference.new_edges.chunk_by(|a, b| a.0 == b.0).count();
             Movement::Unclear(if rows < MIN_ROWS {
                 Unclear::Empty
@@ -1145,6 +1233,74 @@ mod tests {
     fn high_bars_leave_no_marks() {
         let (errors, count) = join_with_bars(&DIFFERENT_ROWS, (36, 18), 1..41);
         assert!(errors.is_empty(), "{} of {count}: {errors:?}", errors.len());
+    }
+
+    /// Draws a translucent bar with a text. The blurred content is visible
+    /// through the bar.
+    fn paint_translucent_bar(image: &mut Bitmap, rows: Range<usize>) {
+        let source = image.clone();
+        let color = |row: usize, x: usize| {
+            let start = (row * WIDTH + x) * 4;
+            &source.bytes()[start..start + 4]
+        };
+        for row in rows.clone() {
+            for x in 0..WIDTH {
+                let near_rows = row.saturating_sub(4)..(row + 5).min(source.height());
+                let near = || {
+                    let columns = x.saturating_sub(6)..(x + 7).min(WIDTH);
+                    near_rows
+                        .clone()
+                        .flat_map(move |row| columns.clone().map(move |x| (row, x)))
+                };
+                let count = near().count();
+                let mut mixed = [255; 4];
+                for (channel, value) in mixed[..3].iter_mut().enumerate() {
+                    let sum: usize = near()
+                        .map(|(row, x)| usize::from(color(row, x)[channel]))
+                        .sum();
+                    // The opacity of the white bar is 80 %.
+                    *value = ((4 * 255 + sum / count) / 5) as u8;
+                }
+                paint(image, x, row, 1, 1, mixed);
+            }
+        }
+        write(image, 50, rows.start + 5, 60, 900);
+    }
+
+    #[test]
+    fn a_translucent_bar_occurs_only_once() {
+        const HEADER: Range<usize> = 0..22;
+        const FOOTER: Range<usize> = HEIGHT - 16..HEIGHT;
+        // The largest movement is a quarter of the height.
+        const IRREGULAR: [usize; 12] = [0, 1, 4, 11, 30, 60, 90, 91, 91, 118, 140, 170];
+        // Many pictures show the bars above the same rows.
+        let mut repeated = vec![0, 30, 60, 90];
+        repeated.extend([97, 90].repeat(12));
+        repeated.push(120);
+        let page = page(60);
+        let bars = [&[HEADER][..], &[FOOTER], &[HEADER, FOOTER]];
+        let cases = bars.map(|bars| [(bars, &IRREGULAR[..]), (bars, &repeated)]);
+        for (bars, tops) in cases.into_iter().flatten() {
+            let cover = |picture: &mut Bitmap| {
+                for rows in bars {
+                    paint_translucent_bar(picture, rows.clone());
+                }
+            };
+            let result = join(&page, tops, |picture, _| cover(picture));
+
+            // The first picture shows the header, and the last picture shows the
+            // footer.
+            let last_top = tops[tops.len() - 1];
+            let mut expected = part(&page, 0, last_top + HEIGHT);
+            for (top, rows) in [(0, 0..HEIGHT / 2), (last_top, HEIGHT / 2..HEIGHT)] {
+                let mut picture = part(&page, top, HEIGHT);
+                cover(&mut picture);
+                let bytes =
+                    |start: usize| (start + rows.start) * WIDTH * 4..(start + rows.end) * WIDTH * 4;
+                expected.bytes_mut()[bytes(top)].copy_from_slice(&picture.bytes()[bytes(0)]);
+            }
+            assert_same(&result, &expected);
+        }
     }
 
     #[test]
