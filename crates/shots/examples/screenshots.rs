@@ -38,7 +38,7 @@ use shots::{
         toast::{self, Toast},
     },
 };
-use shots_document::{PrivateWords, State, Tool};
+use shots_document::{PrivateWords, State, Tool, Unclear};
 
 const EDITOR_SIZE: Size<Pixels> = size(px(1_180.), px(800.));
 const SMALL_EDITOR_SIZE: Size<Pixels> = size(px(840.), px(560.));
@@ -179,13 +179,14 @@ fn main() -> Result<()> {
             pointer,
             |window, cx| Overlay::on_single_screen(fixtures::screen(), Purpose::Scroll, window, cx),
         )?;
-        for (name, is_lost) in [
-            ("scroll-panel-light", false),
-            ("scroll-panel-lost-light", true),
+        for (name, unclear) in [
+            ("scroll-panel-light", None),
+            ("scroll-panel-lost-light", Some(Unclear::NoOverlap)),
+            ("scroll-panel-repetition-light", Some(Unclear::Repetition)),
         ] {
             let status = Status {
                 height: 12_345,
-                is_lost,
+                unclear,
             };
             output.window(name, Theme::light, scroll_panel::SIZE, [], |_, _| {
                 ScrollPanel::new(status)

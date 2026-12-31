@@ -5,6 +5,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     prelude::*, px, size,
 };
+use shots_document::Unclear;
 use shots_macos::NativeWindow;
 
 use crate::{
@@ -39,10 +40,13 @@ impl ScrollPanel {
 
     /// Returns what the user must do.
     fn text(&self) -> String {
-        if self.status.is_lost {
-            "Position lost. Scroll back slowly".to_owned()
-        } else {
-            format!("Scroll slowly. Height: {} px", self.status.height)
+        match self.status.unclear {
+            None => format!("Scroll slowly. Height: {} px", self.status.height),
+            Some(Unclear::NoOverlap) => "Position lost. Scroll back slowly".to_owned(),
+            // After a return, the same content causes the same problem again.
+            Some(Unclear::Repetition | Unclear::Empty) => {
+                "Position lost. Select a larger area".to_owned()
+            }
         }
     }
 }
@@ -150,9 +154,16 @@ mod tests {
 
     #[test]
     fn the_panel_explains_how_to_continue() {
-        let text = |height, is_lost| ScrollPanel::new(Status { height, is_lost }).text();
-        assert_eq!(text(1_200, false), "Scroll slowly. Height: 1200 px");
-        assert_eq!(text(1_200, true), "Position lost. Scroll back slowly");
+        let text = |unclear| {
+            let height = 1_200;
+            ScrollPanel::new(Status { height, unclear }).text()
+        };
+        assert_eq!(text(None), "Scroll slowly. Height: 1200 px");
+        let back = "Position lost. Scroll back slowly";
+        assert_eq!(text(Some(Unclear::NoOverlap)), back);
+        let area = "Position lost. Select a larger area";
+        assert_eq!(text(Some(Unclear::Empty)), area);
+        assert_eq!(text(Some(Unclear::Repetition)), area);
     }
 
     #[test]

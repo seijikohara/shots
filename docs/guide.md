@@ -56,7 +56,10 @@ You can set a shortcut for the command in the [settings](#change-the-settings).
 Parts that do not move, such as a header, a footer, or a scrollbar, occur only once in the image.
 A header or a footer can be translucent if it blurs the content below it and covers at most a quarter of the height.
 
-If the panel shows **Position lost**, scroll back slowly until the panel shows the height again. Then continue.
+If the panel shows **Position lost**, the panel also shows the solution:
+
+- **Scroll back slowly:** Scroll back until the panel shows the height again. Then continue.
+- **Select a larger area:** The content repeats, or the area shows almost no content. Click **Cancel**, and start again with a larger area.
 
 Shots loses the position in some situations:
 

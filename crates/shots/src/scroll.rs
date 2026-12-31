@@ -33,8 +33,8 @@ pub enum Reason {
 pub struct Status {
     /// The current number of rows of the image.
     pub height: usize,
-    /// Whether the user must scroll back to continue.
-    pub is_lost: bool,
+    /// Explains why the image does not contain the last pictures.
+    pub unclear: Option<Unclear>,
 }
 
 /// The image of the scrolled content.
@@ -93,11 +93,10 @@ pub async fn record(
     let mut stitcher = Stitcher::new(first.image);
     let mut status = Status {
         height: stitcher.height(),
-        is_lost: false,
+        unclear: None,
     };
     on_status(status);
     let mut last_growth = executor.now();
-    let mut unclear = None;
     let reason = loop {
         if (&mut end).with_timeout(INTERVAL, executor).await.is_ok() {
             break None;
@@ -114,14 +113,14 @@ pub async fn record(
                 (stitcher, result)
             })
             .await;
-        unclear = match result {
+        let unclear = match result {
             Ok(Step::Still | Step::Moved) => None,
             Ok(Step::Unclear(unclear)) => Some(unclear),
             Err(error) => break Some(error.into()),
         };
         let current = Status {
             height: stitcher.height(),
-            is_lost: unclear.is_some(),
+            unclear,
         };
         if current.height > status.height {
             last_growth = executor.now();
@@ -139,7 +138,7 @@ pub async fn record(
     Ok(Recording {
         picture: Picture::new(image, scale),
         reason,
-        unclear,
+        unclear: status.unclear,
         can_miss_rows,
     })
 }
@@ -268,7 +267,7 @@ mod tests {
         };
         let (end, status, output) = start(capture, cx);
         wait(5, cx);
-        assert!(!status.get().is_lost);
+        assert_eq!(status.get().unclear, None);
         end.send(()).unwrap();
         cx.run_until_parked();
         let recording = take(&output);
@@ -290,21 +289,44 @@ mod tests {
     fn a_return_after_a_fast_movement_completes_the_image(cx: &mut TestAppContext) {
         let tops = vec![0, 40, 700, 600, 500, 400, 300, 100, 200, 300];
         let (end, status, output) = start(pictures(tops), cx);
-        let state = |height, is_lost| Status { height, is_lost };
+        let state = |height, unclear| Status { height, unclear };
         wait(1, cx);
-        assert_eq!(status.get(), state(40 + HEIGHT, false));
+        assert_eq!(status.get(), state(40 + HEIGHT, None));
         for _ in 0..5 {
             wait(1, cx);
-            assert_eq!(status.get(), state(40 + HEIGHT, true));
+            let unclear = Some(Unclear::NoOverlap);
+            assert_eq!(status.get(), state(40 + HEIGHT, unclear));
         }
         wait(1, cx);
-        assert_eq!(status.get(), state(100 + HEIGHT, false));
+        assert_eq!(status.get(), state(100 + HEIGHT, None));
         wait(3, cx);
         end.send(()).unwrap();
         cx.run_until_parked();
         let recording = take(&output);
         assert_eq!(recording.warning(), None);
         assert_eq!(recording.picture.height(), 300 + HEIGHT);
+    }
+
+    #[gpui::test]
+    fn the_status_explains_an_unclear_position(cx: &mut TestAppContext) {
+        // Every line has the same content.
+        let line = [
+            [20; WIDTH * 4 * 10].as_slice(),
+            [240; WIDTH * 4 * 10].as_slice(),
+        ];
+        let page = Bitmap::new(WIDTH, 2 * HEIGHT, line.concat().repeat(HEIGHT / 10)).unwrap();
+        let tops = Cell::new(0);
+        let capture = async move || {
+            let top = tops.replace(3);
+            Ok(Capture {
+                image: page.cropped(rect(0., top as f32, WIDTH as f32, HEIGHT as f32)),
+                scale: 2.,
+            })
+        };
+        let (_end, status, _) = start(capture, cx);
+        assert_eq!(status.get().unclear, None);
+        wait(1, cx);
+        assert_eq!(status.get().unclear, Some(Unclear::Repetition));
     }
 
     #[gpui::test]
