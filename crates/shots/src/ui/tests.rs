@@ -755,6 +755,50 @@ fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[gpui::test]
+fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-clean", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.shots");
+    let (editor, cx) = open_file(State::default(), Some(file.clone()), cx);
+    cx.executor().allow_parking();
+    let save = |name: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("alt-shift-cmd-s");
+        cx.simulate_new_path_selection(|_| Some(folder.join(name)));
+        cx.run_until_parked();
+        let notice = editor.read_with(cx, |editor, _| editor.notice.clone());
+        notice.unwrap().to_string()
+    };
+    cx.simulate_keystrokes("x");
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    let original = std::fs::read(&file).unwrap();
+
+    let notice = save("copy", cx);
+    assert_eq!(notice, "Saved copy.shots without the hidden content");
+    let (_, copy) = crate::output::load(&folder.join("copy.shots")).unwrap();
+    assert_eq!(
+        copy,
+        State::default(),
+        "the redaction is a part of the image"
+    );
+
+    // Another change stays in the editor only.
+    cx.simulate_keystrokes("r");
+    drag(cx, at(320., 100.), at(400., 200.));
+    let notice = save("PLAN.shots", cx);
+    let error = "Error: the file is the open document. Choose another name";
+    assert_eq!(notice, error);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    save("copy.shots", cx);
+    assert_eq!(state(&editor, cx).annotations.len(), 2);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the document has unsaved changes");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 // Tools
 
 #[gpui::test]

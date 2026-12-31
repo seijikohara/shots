@@ -25,8 +25,8 @@ use crate::{
     actions::{
         ActualSize, BringToFront, Cancel, CloseWindow, Confirm, Copy, CopyImage, CopyText, Delete,
         Duplicate, EDITOR_CONTEXT, Nudge, Paste, Pin, RedactPrivateText, Redo, Save, SaveAs,
-        SaveEditable, SelectAll, SelectTool, SendToBack, TEXT_CONTEXT, Undo, WINDOW_CONTEXT,
-        ZoomIn, ZoomOut, ZoomToFit,
+        SaveEditable, SaveWithoutHiddenContent, SelectAll, SelectTool, SendToBack, TEXT_CONTEXT,
+        Undo, WINDOW_CONTEXT, ZoomIn, ZoomOut, ZoomToFit,
     },
     output::{self, DOCUMENT_EXTENSION, DragFile, Job, OutputError},
     painter::{Painter, View},
@@ -150,7 +150,7 @@ pub struct Editor {
     /// The file that `Save` replaces.
     file: Option<PathBuf>,
     name: SharedString,
-    notice: Option<SharedString>,
+    pub(crate) notice: Option<SharedString>,
     notice_timer: Task<()>,
     is_working: bool,
     /// The user must answer a question before the window closes.
@@ -963,6 +963,71 @@ impl Editor {
         self.save_with_dialog(DOCUMENT_EXTENSION, window, cx);
     }
 
+    fn save_without_hidden_content(
+        &mut self,
+        _: &SaveWithoutHiddenContent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.complete(window, cx);
+        let folder = cx.global::<Settings>().save_folder();
+        let name = format!(
+            "{} without hidden content.{DOCUMENT_EXTENSION}",
+            self.base_name()
+        );
+        let answer = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |editor, cx| {
+            let Ok(Ok(Some(file))) = answer.await else {
+                return;
+            };
+            let file = output::with_known_extension(file, DOCUMENT_EXTENSION);
+            if let Ok(saving) = editor.update(cx, |editor, cx| editor.save_clean_copy(file, cx)) {
+                saving.await;
+            }
+        })
+        .detach();
+    }
+
+    /// Writes a copy without the hidden parts to `file`. The editor keeps its
+    /// own file and the original image.
+    fn save_clean_copy(&mut self, file: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        let (last, end) = self.queue_save();
+        self.running_saves += 1;
+        let job = self.job(cx);
+        let state = job.state.clone();
+        cx.spawn(async move |editor, cx| {
+            if let Some(last) = last {
+                // The sender never sends a value.
+                let _ = last.await;
+            }
+            // The last save can have created the file of the document.
+            let own_file = editor.read_with(cx, |editor, _| editor.file.clone());
+            let own_file = own_file.ok().flatten();
+            let result = cx
+                .background_spawn(async move {
+                    if own_file.is_some_and(|own_file| output::is_same_file(&own_file, &file)) {
+                        return Err(OutputError::OpenDocument);
+                    }
+                    job.without_hidden_content().save(&file).map(|()| file)
+                })
+                .await;
+            let _ = editor.update(cx, |editor, cx| {
+                editor.running_saves -= 1;
+                match result {
+                    Ok(file) => {
+                        if !editor.has_document_file() {
+                            editor.document.mark_saved(state);
+                        }
+                        let name = file.file_name().unwrap_or_default().to_string_lossy();
+                        editor.show_notice(format!("Saved {name} without the hidden content"), cx);
+                    }
+                    Err(error) => editor.show_error(&error, cx),
+                }
+            });
+            drop(end);
+        })
+    }
+
     fn save_with_dialog(&mut self, extension: &str, window: &Window, cx: &mut Context<Self>) {
         self.complete(window, cx);
         let folder = cx.global::<Settings>().save_folder();
@@ -1405,6 +1470,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::save_editable))
+            .on_action(cx.listener(Self::save_without_hidden_content))
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::pin))
             .on_action(cx.listener(Self::redact_private_text))

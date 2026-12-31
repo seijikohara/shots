@@ -166,7 +166,7 @@ The values come from release builds on December 29 and 30, 2026. These condition
 
 - **Detection of private text:** Text recognition can miss a word. Shots finds only [some types of text](docs/guide.md#hide-private-information) and your own words. Check the image before you share it.
 - **Pixelated text:** A program can calculate text from a pixelated or blurred area. Use **Cover** for text.
-- **Editable documents:** A `.shots` file contains the original image, also below a redaction. Share an image file instead.
+- **Editable documents:** A `.shots` file contains the original image, also below a redaction. To share an editable document, [save a copy without the hidden content](docs/guide.md#share-an-editable-document).
 - **Protected content:** macOS hides the windows of some apps, such as video players with copy protection. Their area is black or missing.
 - **Not included:** Shots does not record video, scroll long pages, or upload images.
 

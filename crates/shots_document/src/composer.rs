@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use crate::{
+    annotation::{Annotation, Shape},
     backdrop::{Backdrop, Layer, frame},
     bitmap::{Bitmap, Pixels},
     document::{Redactions, State},
@@ -86,6 +87,45 @@ impl Composer {
         items
     }
 
+    /// Returns an image and a state for a document without the hidden parts. The
+    /// redactions become pixels, and the image ends at the crop.
+    ///
+    /// The other annotations stay editable. The state contains no annotation
+    /// outside the canvas, because its text would still be readable.
+    pub fn without_hidden_content(
+        &mut self,
+        state: &State,
+        image: &dyn Pixels,
+        shaper: &dyn TextShaper,
+    ) -> (Bitmap, State) {
+        let size = image.area().size;
+        let (visible, canvas) = (state.visible_area(size), state.canvas(size));
+        let mut shadows = Shadows::default();
+        let mut is_visible = |annotation: &Annotation| match annotation.shape {
+            Shape::Redaction { .. } => false,
+            // A bright area outside the canvas still makes the image dark.
+            Shape::Spotlight { .. } => true,
+            _ => shadows
+                .items(annotation, shaper)
+                .into_iter()
+                .chain(scene::draw(annotation, shaper))
+                .any(|item| item.bounds().is_some_and(|area| area.intersects(canvas))),
+        };
+        let annotations = state
+            .annotations
+            .iter()
+            .filter(|annotation| is_visible(annotation))
+            .map(|annotation| Arc::new(annotation.translated(-visible.origin)))
+            .collect();
+        let state_without_hidden_content = State {
+            annotations,
+            crop: None,
+            backdrop: state.backdrop,
+        };
+        let redacted = state.redacted(image, &mut self.redactions);
+        (redacted, state_without_hidden_content)
+    }
+
     /// Returns the instructions below and above the image.
     fn surroundings(
         &mut self,
@@ -164,7 +204,7 @@ impl Composer {
 mod tests {
     use super::*;
     use crate::{
-        Color, Document, Fill, Method, Shape, Style,
+        Color, Document, Fill, Method, Style,
         geometry::{point, rect, size},
         text::Boxes,
     };
@@ -223,6 +263,38 @@ mod tests {
         assert_eq!(*area, rect(5., 5., 40., 30.));
         assert_eq!((image.width(), image.height()), (40, 30));
         assert_eq!(image.pixel(10, 10), Some(STYLE.color.to_bgra()));
+    }
+
+    #[test]
+    fn a_copy_contains_every_annotation_with_a_visible_part() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let mut document = document();
+        let line = |start, end| Shape::Line { start, end };
+        document.add(line(point(70., 20.), point(90., 20.)), STYLE);
+        // The line ends above the crop, but its shadow is visible.
+        let shadow = Style {
+            shadow: true,
+            ..STYLE
+        };
+        document.add(line(point(45., 47.), point(55., 47.)), shadow);
+        document.add(line(point(45., 47.), point(55., 47.)), STYLE);
+        let area = rect(0., 0., 5., 5.);
+        document.add(Shape::Spotlight { area }, STYLE);
+        document.set_crop(Some(rect(40., 50., 30., 20.)));
+        let (copy, state) =
+            Composer::new().without_hidden_content(document.state(), &image, &Boxes);
+        assert_eq!((copy.width(), copy.height()), (30, 20));
+        let shapes: Vec<&Shape> = state.annotations.iter().map(|item| &item.shape).collect();
+        assert_eq!(
+            shapes,
+            [
+                &line(point(-40., -50.), point(10., 0.)),
+                &line(point(5., -3.), point(15., -3.)),
+                &Shape::Spotlight {
+                    area: rect(-40., -50., 5., 5.)
+                },
+            ]
+        );
     }
 
     #[test]

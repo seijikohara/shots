@@ -138,7 +138,7 @@ A second search adds covers only for text that has no cover.
 
 > [!WARNING]
 > A `.shots` document contains the original image without redactions.
-> Share a PNG, JPEG, HEIC, or PDF file instead.
+> Share a PNG, JPEG, HEIC, or PDF file, or [a copy without the hidden content](#share-an-editable-document).
 
 ## Copy, save, and share
 
@@ -149,6 +149,7 @@ A second search adds covers only for text that has no cover.
 | Save with another name or format | Press <kbd>⇧⌘S</kbd>. The extension of the name selects the format: `.png`, `.jpg`, `.heic`, or `.pdf`. Without one of them, Shots adds the format from the settings. |
 | Send the image to another app | Drag **Drag image** in the lower right corner to the app |
 | Edit the annotations another day | Press <kbd>⌥⌘S</kbd>. Shots saves a `.shots` document. |
+| Share the annotations without the hidden parts | Press <kbd>⌥⇧⌘S</kbd>. Shots saves [a copy without the hidden content](#share-an-editable-document). |
 | Keep the image visible | Press <kbd>⌘P</kbd>. The image stays above all windows. |
 | Copy the text of the image | Press <kbd>⌥⌘C</kbd>. The result contains no text from a redaction or from outside the crop. |
 
@@ -162,6 +163,21 @@ A pinned image has no window frame:
 - To move the image, drag it.
 - To change its size, scroll.
 - To close the image, double-click it.
+
+### Share an editable document
+
+To share a `.shots` document without its hidden parts, press <kbd>⌥⇧⌘S</kbd>.
+You can also select **File** > **Save a Copy without the Hidden Content…**.
+
+| Part | In the copy |
+| --- | --- |
+| Redactions | A part of the image. Nobody can remove them. |
+| Image outside the crop | Missing |
+| Annotations fully outside the crop and the background | Missing |
+| Other annotations | Editable. An annotation at the edge of the crop is complete, also its hidden part. |
+
+The copy does not replace the open document.
+The open document keeps the original image.
 
 ## Change the settings
 
@@ -236,6 +252,7 @@ The editor also has these shortcuts:
 | <kbd>⌘S</kbd> | Save the image |
 | <kbd>⇧⌘S</kbd> | Save the image with another name |
 | <kbd>⌥⌘S</kbd> | Save an editable document |
+| <kbd>⌥⇧⌘S</kbd> | Save a copy without the hidden content |
 | <kbd>⌘P</kbd> | Pin the image above all windows |
 | <kbd>⌘+</kbd> <kbd>⌘−</kbd> | Zoom in or out |
 | <kbd>⌘9</kbd> <kbd>⌘0</kbd> | Show the whole image, or show its original size |

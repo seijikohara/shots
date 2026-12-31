@@ -8,7 +8,10 @@
 //! 4. The original image in the PNG format.
 //!
 //! The file contains the original image. Everybody with the file can remove the
-//! redactions.
+//! redactions. A copy from [`Composer::without_hidden_content`] is the
+//! exception.
+//!
+//! [`Composer::without_hidden_content`]: crate::Composer::without_hidden_content
 
 use serde::{Deserialize, Serialize};
 
