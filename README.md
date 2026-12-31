@@ -33,13 +33,14 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the windows o
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 14 or later.
-Shots does not support Macs with an Intel processor.
-Development and tests use macOS 26. Earlier versions are untested.
+| Requirement | Value |
+| --- | --- |
+| Mac | Apple silicon. Shots does not support an Intel processor. |
+| macOS | 14 or later. Development and tests use macOS 26, and earlier versions are untested. |
 
 ### Install with Homebrew
 
-1. Run this command:
+1. Run the command:
 
    ```sh
    brew install --cask seijikohara/tap/shots
@@ -48,72 +49,82 @@ Development and tests use macOS 26. Earlier versions are untested.
 2. [Approve the app](#approve-the-app).
 3. [Allow the screen recording](#allow-the-screen-recording).
 
-To update the app, run `brew upgrade --cask shots`.
-The cask contains a new release within one day.
+| Task | Command |
+| --- | --- |
+| Update the app | `brew upgrade --cask shots` |
+| Remove the app | `brew uninstall --cask shots` |
+| Remove the app and your settings | `brew uninstall --zap --cask shots` |
+| Install the nightly build | `brew install --cask seijikohara/tap/shots@nightly` |
+| Update the nightly build | `brew upgrade --cask shots@nightly` |
 
-To remove the app, run `brew uninstall --cask shots`.
-With the option `--zap`, Homebrew also removes your settings.
-
-For the nightly build, use the cask `seijikohara/tap/shots@nightly` instead.
-It contains the latest commit of the `develop` branch.
-A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
-You can install only one of the two casks.
+- **Release:** The cask contains a new release within one day.
+- **Nightly build:** The build contains the latest commit of the `develop` branch. `brew upgrade` skips the build unless you name the cask, because the build has no version.
+- **One cask:** You can install only one of the two casks at the same time.
 
 ### Install without Homebrew
 
-1. Download one of these builds:
+1. Download a build:
 
    | Build | Content | Download |
    | --- | --- | --- |
    | Release | The latest release, from the `main` branch | [`Shots-arm64.zip`](https://github.com/seijikohara/shots/releases/latest/download/Shots-arm64.zip) |
    | Nightly | The latest commit of the `develop` branch | [`Shots-nightly-arm64.zip`](https://github.com/seijikohara/shots/releases/download/nightly/Shots-nightly-arm64.zip) |
 
-2. Open the archive, and move **Shots** to the **Applications** folder.
-3. [Approve the app](#approve-the-app).
-4. [Allow the screen recording](#allow-the-screen-recording).
+2. Open the archive.
+3. Move **Shots** to the **Applications** folder.
+4. [Approve the app](#approve-the-app).
+5. [Allow the screen recording](#allow-the-screen-recording).
 
-To update the app, repeat these steps. Shots does not update itself.
+> [!NOTE]
+> Shots does not update itself. To update the app, repeat the steps.
 
 ### Approve the app
 
-Apple has not notarized Shots, so macOS blocks the first start.
-Notarization needs a paid Apple Developer account, which this project does not have.
-Approve the app only if you trust this repository:
+macOS blocks the first start of Shots, because Apple has not notarized the app.
 
-1. Open **Shots**, and close the warning.
-2. Open **System Settings**, and select **Privacy & Security**.
-3. Scroll down to **Security**, and select **Open Anyway** next to the message about Shots. The button disappears about one hour after step 1.
-4. Enter your login password.
+- **Reason:** The notarization needs a paid Apple Developer account, which the project does not have.
+- **Repetition:** macOS asks again after each update, because macOS cannot recognize two builds as the same app.
 
-macOS asks again after each update, because it cannot recognize two builds as the same app.
-[Apple describes these steps](https://support.apple.com/en-us/102445) in more detail.
+> [!IMPORTANT]
+> Approve the app only if you trust the repository.
+
+1. Open **Shots**. macOS shows a warning.
+2. In the warning, select **Done**, not **Move to Trash**.
+3. Open **System Settings** > **Privacy & Security**.
+4. Under **Security**, select **Open Anyway** next to the message about Shots. The button disappears about one hour after step 1.
+5. Enter your login password.
+
+Apple describes the steps in [Safely open apps on your Mac](https://support.apple.com/en-us/102445).
 
 ### Allow the screen recording
 
-macOS protects the content of the screen. Shots needs one permission to read it:
+macOS protects the content of the screen, so Shots needs one permission:
 
 1. Open **Shots**. A window explains the permission.
 2. Select **Open System Settings**.
-3. Turn on **Shots** under **Screen & System Audio Recording**.
+3. Under **Screen & System Audio Recording**, turn on **Shots**.
 4. Restart Shots.
 
-Shots reads the screen only when you take a screenshot. It never records video or audio.
+- **Use of the permission:** Shots reads the screen only while you take a screenshot. Shots never records video or audio.
+- **After an update:** macOS does not apply the permission to the updated build. The list shows Shots as allowed, but the captures fail.
 
-After an update, macOS does not apply the old permission to the new build.
-The list then shows Shots as allowed, but the captures fail.
-To repair the permission, select **Shots** in the list, remove it with the **−** button, and repeat the steps above.
+To repair the permission after an update:
+
+1. Under **Screen & System Audio Recording**, select **Shots**.
+2. Remove the entry with the **−** button.
+3. Allow the screen recording again.
 
 ### Verify the download
 
 GitHub signs a record of the origin of each build.
-To make sure that this repository produced your download, run this command before you open the archive:
+Before you open the archive, run the command to make sure that the repository produced your download:
 
 ```sh
 gh attestation verify Shots-arm64.zip --repo seijikohara/shots
 ```
 
-For the nightly build, use the name of its archive.
-If the command reports an error, delete the archive and download it again.
+- **Nightly build:** Use the name of the nightly archive, `Shots-nightly-arm64.zip`.
+- **Error:** If the command reports an error, delete the archive, and download the archive again.
 
 ## First steps
 
@@ -184,5 +195,5 @@ Shots is an independent project. It contains no code from these products.
 
 ## License
 
-Shots uses the [MIT license](LICENSE).
-The app bundle contains the licenses of all dependencies in `Contents/Resources/ThirdPartyLicenses.txt`.
+- **Shots:** [MIT license](LICENSE)
+- **Dependencies:** The app contains the licenses in `Contents/Resources/ThirdPartyLicenses.txt`.
