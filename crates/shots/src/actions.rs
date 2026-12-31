@@ -19,6 +19,9 @@ pub const CONTROLS_CONTEXT: &str = "Controls";
 /// The key context of a group of options. The arrow keys belong to the group.
 pub const OPTIONS_CONTEXT: &str = "Options";
 
+/// The key that the menu and the tooltip show for [`Delete`].
+pub const DELETE_KEY: &str = "backspace";
+
 /// The website of the project.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -227,9 +230,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, outside_text),
         KeyBinding::new("shift-cmd-]", BringToFront, outside_text),
         KeyBinding::new("shift-cmd-[", SendToBack, outside_text),
-        // A tooltip shows the last key.
+        // A menu of macOS shows the first key of a command.
+        KeyBinding::new(DELETE_KEY, Delete, outside_text),
         KeyBinding::new("delete", Delete, outside_text),
-        KeyBinding::new("backspace", Delete, outside_text),
         KeyBinding::new("enter", Confirm, Some("Editor && !TextEdit && !Controls")),
     ]);
     for (key, large_key, x, y) in [
@@ -376,6 +379,8 @@ fn menus() -> Vec<Menu> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
 
     #[test]
@@ -387,5 +392,20 @@ mod tests {
                 assert_ne!(key, other_key);
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_shows_the_backspace_key_for_delete(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            let bindings = cx.key_bindings();
+            let bindings = bindings.borrow();
+            let mut keys = bindings
+                .bindings_for_action(&Delete)
+                .map(|binding| binding.keystrokes()[0].inner().key.clone());
+            // A menu of macOS shows the first key of a command.
+            assert_eq!(keys.next().as_deref(), Some("backspace"));
+            assert_eq!(keys.next().as_deref(), Some("delete"));
+        });
     }
 }

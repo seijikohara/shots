@@ -3,13 +3,14 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Axis, ClickEvent, Context, Div, Hsla, IntoElement, MouseButton, Role,
-    SharedString, Window,
+    AnyElement, App, Axis, ClickEvent, Context, Div, Hsla, IntoElement, Keystroke, MouseButton,
+    Role, SharedString, Window,
     base::{Radio, RadioGroup},
     canvas,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, TitleBar,
         button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+        kbd::Kbd,
         separator::Separator,
         status_bar::StatusBar,
         tooltip::Tooltip,
@@ -25,9 +26,9 @@ use shots_document::{
 use super::{CORNER_RADIUS, Editor, PADDINGS, WIDTHS, count};
 use crate::{
     actions::{
-        BringToFront, Confirm, CopyImage, CopyText, Delete, EDITOR_CONTEXT, OPTIONS_CONTEXT, Pin,
-        RedactPrivateText, Redo, Save, SelectTool, SendToBack, TOOLS, Undo, ZoomIn, ZoomOut,
-        ZoomToFit, dispatch,
+        BringToFront, Confirm, CopyImage, CopyText, DELETE_KEY, Delete, EDITOR_CONTEXT,
+        OPTIONS_CONTEXT, Pin, RedactPrivateText, Redo, Save, SelectTool, SendToBack, TOOLS, Undo,
+        ZoomIn, ZoomOut, ZoomToFit, dispatch,
     },
     assets::IconName,
     output::DragFile,
@@ -641,11 +642,7 @@ impl Editor {
                         .tooltip_with_action("Send to back", &SendToBack, Some(EDITOR_CONTEXT))
                         .on_click(dispatch(SendToBack)),
                 )
-                .child(
-                    icon_button("delete", IconName::Trash)
-                        .tooltip_with_action("Delete", &Delete, Some(EDITOR_CONTEXT))
-                        .on_click(dispatch(Delete)),
-                )
+                .child(delete_button())
                 .child(separator())
         });
         let image = controls()
@@ -746,6 +743,24 @@ impl Editor {
 /// Creates a button that shows only an icon. Its tooltip is also its name.
 fn icon_button(id: &'static str, icon: IconName) -> Button {
     Button::new(id).ghost().small().icon(icon)
+}
+
+/// Creates the button that removes the selection.
+///
+/// The tooltip of a button shows the last key of a command, but the menu shows
+/// the first one. The element around the button therefore has the tooltip.
+fn delete_button() -> impl IntoElement {
+    div()
+        .id("delete-tooltip")
+        .tooltip(|window, cx| {
+            let key = Keystroke::parse(DELETE_KEY).ok().map(Kbd::new);
+            Tooltip::new("Delete").key_binding(key).build(window, cx)
+        })
+        .child(
+            icon_button("delete", IconName::Trash)
+                .accessibility_label("Delete")
+                .on_click(dispatch(Delete)),
+        )
 }
 
 /// Creates a button that turns an option on or off.
