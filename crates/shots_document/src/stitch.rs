@@ -537,6 +537,9 @@ pub struct Stitcher {
     levels: Vec<u16>,
     /// The number of votes for the current content of each cell.
     votes: Vec<u16>,
+    /// Whether the first picture has votes in its lower part. The first movement
+    /// shows the bars, which have no votes.
+    has_first_votes: bool,
     columns: Vec<Column>,
 }
 
@@ -552,19 +555,14 @@ impl Stitcher {
             pixels: first.bytes().to_vec(),
             levels: last.levels.clone(),
             last,
-            votes: Vec::with_capacity(columns * first.height()),
+            votes: vec![0; columns * first.height()],
+            has_first_votes: false,
             columns: vec![Column::default(); columns],
             first,
         };
-        for row in 0..stitcher.picture_height() {
-            // The upper part shows the start of the content with a header.
-            let votes = if row < stitcher.picture_height() / 2 {
-                FINAL
-            } else {
-                stitcher.weight(row)
-            };
-            stitcher.votes.extend(std::iter::repeat_n(votes, columns));
-        }
+        // The upper part shows the start of the content with a header.
+        let upper_part = columns * (stitcher.picture_height() / 2);
+        stitcher.votes[..upper_part].fill(FINAL);
         stitcher
     }
 
@@ -615,7 +613,8 @@ impl Stitcher {
                 self.unclear = None;
                 self.observe_columns(&frame, &shift);
                 self.top += shift.distance;
-                let is_complete = self.vote(&frame);
+                self.add_first_votes(&shift.content);
+                let is_complete = self.vote(&frame, &shift.content);
                 self.last = frame;
                 // One repetition is sufficient for the message.
                 self.is_repetitive = self.is_repetitive || self.occurs_again(shift.common_rows());
@@ -672,9 +671,22 @@ impl Stitcher {
         (share * share * MAX_WEIGHT).ceil() as u16
     }
 
-    /// Adds the last picture to the image. Returns `false` if the image is too
-    /// tall.
-    fn vote(&mut self, frame: &Frame) -> bool {
+    /// Gives votes to the rows `content` in the lower part of the first picture.
+    fn add_first_votes(&mut self, content: &Range<usize>) {
+        if std::mem::replace(&mut self.has_first_votes, true) {
+            return;
+        }
+        let count = self.columns.len();
+        for row in content.start.max(self.picture_height() / 2)..content.end {
+            let votes = self.weight(row);
+            self.votes[row * count..(row + 1) * count].fill(votes);
+        }
+    }
+
+    /// Adds the last picture to the image. Only the rows `content` have votes,
+    /// because the other rows can contain a bar. Returns `false` if the image is
+    /// too tall.
+    fn vote(&mut self, frame: &Frame, content: &Range<usize>) -> bool {
         let row_length = self.row_length();
         let max_height = MAX_HEIGHT.min(MAX_PIXELS / self.first.width().max(1));
         for row in 0..self.picture_height() {
@@ -682,7 +694,11 @@ impl Stitcher {
             let Ok(target) = usize::try_from(self.top + row as isize) else {
                 continue;
             };
-            let weight = self.weight(row);
+            let weight = if content.contains(&row) {
+                self.weight(row)
+            } else {
+                0
+            };
             if target >= self.height() {
                 if target >= max_height {
                     return false;
@@ -693,6 +709,9 @@ impl Stitcher {
                 self.votes.extend(votes);
                 let levels = row * frame.columns..(row + 1) * frame.columns;
                 self.levels.extend_from_slice(&frame.levels[levels]);
+                continue;
+            }
+            if weight == 0 {
                 continue;
             }
             for column in 0..self.columns.len() {
@@ -1120,6 +1139,25 @@ mod tests {
     fn a_footer_does_not_hide_the_content_after_large_movements() {
         let (errors, count) = join_with_bars(&DIFFERENT_ROWS, (0, 22), 35..51);
         assert!(errors.is_empty(), "{} of {count}: {errors:?}", errors.len());
+    }
+
+    #[test]
+    fn high_bars_leave_no_marks() {
+        let (errors, count) = join_with_bars(&DIFFERENT_ROWS, (36, 18), 1..41);
+        assert!(errors.is_empty(), "{} of {count}: {errors:?}", errors.len());
+    }
+
+    #[test]
+    fn small_movements_below_a_header_leave_no_marks() {
+        // Most pictures show the rows below the header, and one picture shows the
+        // content of the rows.
+        let page = page(60);
+        let header = |image: &mut Bitmap, _| paint(image, 0, 0, WIDTH, 24, [200, 90, 10, 255]);
+        let tops = [0, 45, 47, 48, 50, 51, 53, 54, 56, 90, 120];
+        let result = join(&page, &tops, header);
+        let mut expected = part(&page, 0, 120 + HEIGHT);
+        header(&mut expected, 0);
+        assert_same(&result, &expected);
     }
 
     /// Creates a table in which only the numbers of the rows are different.
