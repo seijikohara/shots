@@ -793,6 +793,53 @@ fn a_shortcut_waits_for_the_keys(cx: &mut TestAppContext) {
     assert_eq!(name(cx), Some(format!("{label}: None")));
 }
 
+/// Returns whether the button that removes the login item is visible.
+fn can_remove_login_item(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("remove-login-item").is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn a_button_removes_a_blocked_login_item(cx: &mut TestAppContext) {
+    let (item, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::Blocked), cx);
+    assert!(can_remove_login_item(cx));
+    click("remove-login-item", cx);
+    assert_eq!(*item.calls.borrow(), ["remove"]);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+    assert!(!can_remove_login_item(cx));
+
+    click_login_item(cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    assert!(!can_remove_login_item(cx));
+}
+
+#[gpui_kit::test]
+fn the_window_keeps_its_keys_without_the_remove_button(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::Blocked), cx);
+    focus_control("remove-login-item", cx);
+    press("space", cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+    assert!(!can_remove_login_item(cx));
+    cx.simulate_keystrokes("cmd-w");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui_kit::test]
+fn a_blocked_login_item_stays_if_macos_refuses_the_change(cx: &mut TestAppContext) {
+    let item = FakeLoginItem {
+        error: Some("Operation not permitted"),
+        ..FakeLoginItem::new(LoginItemStatus::Blocked)
+    };
+    let (_, preferences, cx) = open_settings(item, cx);
+    click("remove-login-item", cx);
+    let error = preferences.read_with(cx, |preferences, _| preferences.login_error.clone());
+    assert!(error.is_some());
+    assert!(can_remove_login_item(cx), "the user can try again");
+}
+
 /// Clicks the name of a page in the list on the left side.
 fn click_page(page: usize, cx: &mut VisualTestContext) {
     const FIRST: f32 = 30.;

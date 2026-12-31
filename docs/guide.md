@@ -348,7 +348,7 @@ The search compares the words with the text in the image:
 ### Start at login
 
 - **List of macOS:** While **Start at login** is on, the System Settings list Shots in the login items. If you remove Shots from the list, the switch turns off.
-- **Blocked start:** If macOS blocks the start, the settings show a message. Turn on the switch, and allow Shots in the System Settings.
+- **Blocked start:** If macOS blocks the start, the settings show a message. Turn on the switch, and allow Shots in the System Settings. To delete the entry from the login items, click **Remove**.
 
 > [!IMPORTANT]
 > macOS asks for another [approval](../README.md#approve-the-app) after each update.

@@ -232,20 +232,30 @@ impl Preferences {
         self.update_login_status(cx);
     }
 
+    fn remove_login_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_login_item(false, cx);
+        if self.login_status != LoginItemStatus::Blocked {
+            // The button disappears, but the window needs the keyboard focus.
+            self.focus.focus(window, cx);
+        }
+    }
+
     fn general_page(&self, cx: &Context<Self>) -> SettingPage {
         let theme = cx.theme();
         let note = match (&self.login_error, self.login_status) {
             (Some(error), _) => Some((error.clone(), theme.danger)),
             (None, LoginItemStatus::Blocked) => Some((
                 "macOS blocks the start. Turn on the switch, and allow Shots in the \
-                 System Settings."
+                 System Settings. Remove deletes the entry from the login items."
                     .into(),
                 theme.muted_foreground,
             )),
             (None, LoginItemStatus::Off | LoginItemStatus::On) => None,
         };
         let is_on = self.login_status == LoginItemStatus::On;
+        let is_blocked = self.login_status == LoginItemStatus::Blocked;
         let preferences = cx.weak_entity();
+        let remove = preferences.clone();
         let login_item = SettingField::switch(
             move |_| is_on,
             move |is_enabled, cx| {
@@ -255,7 +265,28 @@ impl Preferences {
         let mut group = SettingGroup::new()
             .item(SettingItem::new(LOGIN_ITEM_NAME, login_item).id(LOGIN_ITEM_NAME));
         if let Some((text, color)) = note {
-            group = group.footer(move |_, _| div().text_sm().text_color(color).child(text.clone()));
+            group = group.footer(move |_, _| {
+                let preferences = remove.clone();
+                // The switch of a blocked login item is off, so it cannot remove
+                // the login item.
+                let remove = is_blocked.then(|| {
+                    Button::new("remove-login-item")
+                        .outline()
+                        .small()
+                        .label("Remove")
+                        .on_click(move |_, window, cx| {
+                            let _ = preferences
+                                .update(cx, |this, cx| this.remove_login_item(window, cx));
+                        })
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(div().text_sm().text_color(color).child(text.clone()))
+                    .children(remove)
+            });
         }
         page("General").group(group)
     }
