@@ -12,7 +12,7 @@ use jiff::ZonedDateTime;
 use shots_document::{Pixels as _, Rect, State};
 use shots_macos::{
     AreaCapture, Capture, Error, Screen, capture_screens, capture_window, has_screen_access,
-    play_capture_sound, pointer_position, recognize_text,
+    play_capture_sound, pointer_position, recognize_text, set_output_is_running,
 };
 
 use crate::{
@@ -406,6 +406,7 @@ pub fn follow_output<T: 'static>(
     let earlier = running_output(cx);
     let (end, receiver) = oneshot::channel();
     cx.default_global::<LastOutput>().0 = Some(receiver.shared());
+    set_output_is_running(true);
     cx.spawn(async move |cx| {
         let result = output.await;
         let is_complete = result.is_ok();
@@ -416,6 +417,8 @@ pub fn follow_output<T: 'static>(
         };
         // Only the end of the app waits for the value.
         let _ = end.send(is_complete && is_earlier_complete);
+        // A later output can still run.
+        cx.update(|cx| set_output_is_running(running_output(cx).is_some()));
     })
     .detach();
 }
@@ -653,6 +656,32 @@ mod tests {
         window.run_until_parked();
         assert_eq!(editors(cx), [0; 0]);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[gpui::test]
+    fn an_output_runs_until_all_outputs_end(cx: &mut TestAppContext) {
+        let is_running = |cx: &mut TestAppContext| cx.update(|cx| running_output(cx).is_some());
+        // The outputs end in both orders.
+        for first in [0, 1] {
+            let mut ends = [(); 2].map(|()| {
+                let (end, output) = oneshot::channel::<()>();
+                cx.update(|cx| {
+                    let output = cx.background_spawn(async move {
+                        output.await.unwrap();
+                        Ok(())
+                    });
+                    follow_output(output, cx, |_, _| {});
+                });
+                Some(end)
+            });
+            for index in [first, 1 - first] {
+                cx.run_until_parked();
+                assert!(is_running(cx), "{first} {index}");
+                ends[index].take().unwrap().send(()).unwrap();
+            }
+            cx.run_until_parked();
+            assert!(!is_running(cx), "{first}");
+        }
     }
 
     #[gpui::test]

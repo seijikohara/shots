@@ -30,7 +30,7 @@ pub use login_item::{
     LoginItemStatus, add_login_item, login_item_status, open_login_item_settings, remove_login_item,
 };
 pub use memory::ImageAllocator;
-pub use quit::{allow_quit, protect_unsaved_windows};
+pub use quit::{allow_quit, protect_unsaved_windows, set_output_is_running};
 pub use recognition::{TextLine, find_private_areas, recognize_text};
 pub use render::render;
 pub use status_item::{MenuEntry, StatusItem};
