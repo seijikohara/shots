@@ -899,7 +899,8 @@ impl Stitcher {
             None => Some((&self.last.image, self.top)),
             // Without a footer, all rows of the lowest picture have votes.
             Some((image, top)) => {
-                (self.content_end < self.picture_height()).then_some((image, *top))
+                let content_end = self.lowest_content_end(image, &moving);
+                (content_end < self.picture_height()).then_some((image, *top))
             }
         };
         if let Some((picture, top)) = lowest {
@@ -1178,6 +1179,25 @@ impl Stitcher {
         }
     }
 
+    /// Returns the number of rows above the bar at the lower edge of the lowest
+    /// picture. The bar can appear during the capture, so [`Self::content_end`] can
+    /// be too large. The last picture also shows the bar.
+    fn lowest_content_end(&self, lowest: &Bitmap, columns: &[usize]) -> usize {
+        let content = content_columns(self.first.width());
+        let columns = || columns.iter().filter(|column| **column < content);
+        let row_length = self.row_length();
+        let pictures = [lowest, &self.last.image].map(|image| image.bytes());
+        let [rows, last_rows] = pictures.map(|bytes| bytes.chunks_exact(row_length).rev());
+        let is_equal = |(row, last_row): &(&[u8], &[u8])| {
+            columns().all(|column| {
+                let cell = column * CELL_LENGTH..(column + 1) * CELL_LENGTH;
+                row[cell.clone()] == last_row[cell]
+            })
+        };
+        let equal = rows.zip(last_rows).take_while(is_equal).count();
+        self.content_end.min(self.picture_height() - equal)
+    }
+
     /// Removes the space below the end of the content. macOS moves the content too
     /// far at the end of a page, and then it returns.
     fn remove_space_below_the_end(&mut self, columns: &[usize]) {
@@ -1187,11 +1207,13 @@ impl Stitcher {
         let row_length = self.row_length();
         // The rows that only the pictures below the last one show. In the image, rows
         // without votes can contain the bar at the lower edge of an earlier picture.
-        let end = self.content_end;
-        let start = end.saturating_sub(lowest_top.abs_diff(self.top));
-        let Some(space) = lowest.bytes().get(start * row_length..end * row_length) else {
+        let end = self.lowest_content_end(lowest, columns);
+        // If the lowest picture shows space, both pictures show the end of the content.
+        // The different rows then are at least as high as the movement.
+        let Some(start) = end.checked_sub(lowest_top.abs_diff(self.top)) else {
             return;
         };
+        let space = &lowest.bytes()[start * row_length..end * row_length];
         // The scrollbar is visible during the movement.
         let content = content_columns(self.first.width());
         let columns = || columns.iter().filter(|column| **column < content);
@@ -2127,6 +2149,37 @@ mod tests {
             let up = (LOWEST - distance..=LOWEST - 10).rev().step_by(10);
             let tops: Vec<usize> = (0..=LOWEST).step_by(10).chain(up).collect();
             assert_same(&join(&page, &tops, footer), &expected);
+        }
+    }
+
+    #[test]
+    fn a_return_below_a_footer_that_appears_keeps_the_last_rows() {
+        const TALL: usize = 240;
+        const FOOTER: usize = 24;
+        const LOWEST: usize = 160;
+        const FIRST_WITH_FOOTER: usize = 60;
+        let footer = |image: &mut Bitmap| {
+            let top = image.height() - FOOTER;
+            paint(image, 0, top, WIDTH, FOOTER, [200, 90, 10, 255]);
+            write(image, 8, top + 8, 100, 7);
+        };
+        let page = page(60);
+        let mut expected = part(&page, 0, LOWEST + TALL);
+        footer(&mut expected);
+        for distance in [10, 20, 30, 40, 60] {
+            let down = (10..=LOWEST).step_by(10);
+            let up = (LOWEST - distance..=LOWEST - 10).rev().step_by(10);
+            let mut stitcher = Stitcher::new(part(&page, 0, TALL));
+            for (index, top) in down.chain(up).enumerate() {
+                let mut picture = part(&page, top, TALL);
+                if 10 * index >= FIRST_WITH_FOOTER {
+                    footer(&mut picture);
+                }
+                // The position can be unclear when the footer appears.
+                let step = stitcher.add(picture).unwrap();
+                assert!(step == Step::Moved || top < LOWEST, "{distance} {top}");
+            }
+            assert_same(&stitcher.finish(), &expected);
         }
     }
 
