@@ -9,8 +9,9 @@ use shots_macos::{Capture, Error};
 
 use crate::picture::Picture;
 
-/// The time between two pictures. A user who scrolls slowly moves the content
-/// by less than half of a small area in this time.
+/// The time between two pictures without the time for the picture. A user who
+/// scrolls slowly moves the content by less than half of a small area in this
+/// time.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// The capture ends if the image does not become longer for this time.
 /// Otherwise, a forgotten capture would use the processor without an end. A
@@ -97,16 +98,19 @@ pub async fn record(
     };
     on_status(status);
     let mut last_growth = executor.now();
+    let mut pause = INTERVAL;
     let reason = loop {
-        if (&mut end).with_timeout(INTERVAL, executor).await.is_ok() {
+        // Also without a pause, the command of the user ends the loop.
+        if (&mut end).with_timeout(pause, executor).await.is_ok() {
             break None;
         }
         let image = match capture().await {
             Ok(capture) => capture.image,
             Err(error) => break Some(error.into()),
         };
+        let start = executor.now();
         let result;
-        // The comparison of large pictures takes some milliseconds.
+        // The comparison of large pictures can take more than 100 ms.
         (stitcher, result) = executor
             .spawn(async move {
                 let result = stitcher.add(image);
@@ -132,6 +136,7 @@ pub async fn record(
         if executor.now() - last_growth >= IDLE_LIMIT {
             break Some(Reason::Idle);
         }
+        pause = INTERVAL.saturating_sub(executor.now() - start);
     };
     let can_miss_rows = stitcher.can_miss_rows();
     let image = executor.spawn(async move { stitcher.finish() }).await;
@@ -222,6 +227,52 @@ mod tests {
         assert_eq!(recording.picture.scale(), page.scale());
         let expected = page.cropped(rect(0., 0., WIDTH as f32, (200 + HEIGHT) as f32));
         assert!(recording.picture.bytes() == expected.bytes());
+    }
+
+    /// Captures a page whose content moves by 40 rows for each picture. Each
+    /// comparison needs the time `comparison`. The user ends the capture after
+    /// `count` movements. Returns the time from the first to the last picture.
+    fn time_of_movements(count: usize, comparison: Duration, cx: &TestAppContext) -> Duration {
+        let (end, receiver) = oneshot::channel();
+        let capture = pictures((0..20).map(|index| 40 * index).collect());
+        let executor = cx.background_executor.clone();
+        let time = Rc::<Cell<Option<Duration>>>::default();
+        let (result, start) = (time.clone(), executor.now());
+        let mut end = Some(end);
+        cx.foreground_executor()
+            .spawn(async move {
+                let on_status = |status: Status| {
+                    // The function measures the time of the comparison up to the next
+                    // pause, so a slow receiver has the same effect.
+                    if status.height > HEIGHT {
+                        executor.advance_clock(comparison);
+                    }
+                    if status.height == 40 * count + HEIGHT {
+                        end.take().unwrap().send(()).unwrap();
+                    }
+                };
+                let recording = record(capture, receiver, on_status, &executor).await;
+                assert_eq!(recording.unwrap().picture.height(), 40 * count + HEIGHT);
+                result.set(Some(executor.now() - start - comparison));
+            })
+            .detach();
+        cx.run_until_parked();
+        while time.get().is_none() {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        time.get().unwrap()
+    }
+
+    #[gpui::test]
+    fn the_time_of_the_comparison_shortens_the_pause(cx: &mut TestAppContext) {
+        assert_eq!(time_of_movements(5, Duration::ZERO, cx), 5 * INTERVAL);
+        let short = Duration::from_millis(60);
+        assert_eq!(time_of_movements(5, short, cx), 5 * INTERVAL);
+        // Without a pause, the capture also ends after the command of the user.
+        let long = Duration::from_millis(150);
+        assert_eq!(time_of_movements(5, long, cx), INTERVAL + 4 * long);
     }
 
     #[gpui::test]
