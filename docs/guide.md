@@ -169,6 +169,9 @@ Shots reads the image on your Mac and covers these types of text:
 - Passwords, keys, and tokens, also in a URL
 - The private words from the [settings](#change-the-settings)
 
+Shots reads each line of text separately.
+It cannot find a value that continues on the next line, such as a long token or a bank account number.
+
 Text recognition can miss a word. Check the rest of the image before you share it.
 To remove a wrong redaction, select it and press <kbd>⌫</kbd>.
 A second search adds covers only for text that has no cover.
@@ -235,9 +238,10 @@ If the display is too small for all settings, scroll in the window.
 
 Bold values are the defaults.
 
-The search for private words follows four rules:
+The search for private words follows five rules:
 
 - **Match:** Shots ignores the difference between `ACME`, `acme`, and `ＡＣＭＥ`.
+- **Spaces:** Shots ignores missing and additional spaces. The private word `Blue Heron` also covers `BlueHeron`.
 - **Longer words:** The private word `Falcon` also covers a part of `Falconry`.
 - **Several words:** An entry can contain spaces. In the image, all its words must be on one line.
 - **Storage:** The words stay in the settings on your Mac.

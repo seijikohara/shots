@@ -89,10 +89,43 @@ pub enum SensitiveKind {
 
 /// Returns the private parts of a line of text as ranges of bytes. The ranges
 /// ascend and do not overlap.
+///
+/// The search does not distinguish full-width letters, digits, and symbols from
+/// ASCII characters.
 pub fn find_sensitive(
     text: &str,
     private_words: &PrivateWords,
 ) -> Vec<(Range<usize>, SensitiveKind)> {
+    let (text, positions) = with_ascii_width(text);
+    find_in_line(&text, private_words)
+        .into_iter()
+        .map(|(range, kind)| (positions[range.start]..positions[range.end], kind))
+        .collect()
+}
+
+/// Replaces each full-width character with its ASCII character. The second
+/// value contains the position in `text` for each byte of the result and for its
+/// end.
+fn with_ascii_width(text: &str) -> (String, Vec<usize>) {
+    const FULL_WIDTH_SPACE: char = '\u{3000}';
+    /// The full-width characters have the order of the ASCII characters.
+    const DISTANCE: u32 = '！' as u32 - '!' as u32;
+    let mut result = String::with_capacity(text.len());
+    let mut positions = Vec::with_capacity(text.len() + 1);
+    for (position, character) in text.char_indices() {
+        let character = match character {
+            FULL_WIDTH_SPACE => ' ',
+            '！'..='～' => char::from_u32(u32::from(character) - DISTANCE).unwrap_or(character),
+            _ => character,
+        };
+        result.push(character);
+        positions.resize(result.len(), position);
+    }
+    positions.push(text.len());
+    (result, positions)
+}
+
+fn find_in_line(text: &str, private_words: &PrivateWords) -> Vec<(Range<usize>, SensitiveKind)> {
     let credentials = url_credentials(text);
     // The end of a password and the host look like an email address.
     let is_after_password = |word: &Range<usize>| {
@@ -232,10 +265,12 @@ fn url_credentials(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Returns the hardware addresses, for example `00:1A:2B:3C:4D:5E`,
-/// `00-1A-2B-3C-4D-5E`, and `001A.2B3C.4D5E`.
+/// `0:1a:2b:3c:4d:5e`, `00-1A-2B-3C-4D-5E`, and `001A.2B3C.4D5E`.
 fn mac_addresses(text: &str) -> Vec<Range<usize>> {
-    /// The separator, the length of a group, and the number of groups.
-    const FORMS: [(&str, usize, usize); 3] = [(":", 2, 6), ("-", 2, 6), (".", 4, 3)];
+    /// The separator, the lengths of a group, and the number of groups. A time
+    /// has fewer groups.
+    const FORMS: [(&str, std::ops::RangeInclusive<usize>, usize); 3] =
+        [(":", 1..=2, 6), ("-", 1..=2, 6), (".", 4..=4, 3)];
     let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
     let groups: Vec<Range<usize>> = text
         .split(|character| !is_word(character))
@@ -247,9 +282,10 @@ fn mac_addresses(text: &str) -> Vec<Range<usize>> {
         })
         .collect();
     let mut found = Vec::new();
-    for (separator, length, count) in FORMS {
+    for (separator, lengths, count) in FORMS {
         let is_group = |group: &Range<usize>| {
-            group.len() == length && text[group.clone()].bytes().all(|b| b.is_ascii_hexdigit())
+            lengths.contains(&group.len())
+                && text[group.clone()].bytes().all(|b| b.is_ascii_hexdigit())
         };
         let runs = groups
             .chunk_by(|a, b| is_group(a) && is_group(b) && text[a.end..b.start] == *separator);
@@ -716,6 +752,9 @@ mod tests {
             "00-1a-2b-3c-4d-5e",
             "001A.2B3C.4D5E",
             "00:11:22:33:44:55",
+            // The command `arp` omits the first zero of each group.
+            "0:1c:42:0:0:8",
+            "0-1c-42-0-0-8",
         ] {
             for text in [
                 format!("ether {address} media"),
@@ -732,6 +771,9 @@ mod tests {
             "fe80:0000:1c2d:3e4f",
             "2026.1228.1030",
             "1A:2B:3C:4D:5E",
+            "1:02:03:04",
+            "26-1-2-10-30-0",
+            "fe80:0:0:0:1c:42:0:8",
         ] {
             assert_eq!(found(text), [], "{text}");
         }
@@ -779,6 +821,51 @@ mod tests {
             assert_eq!(found(&text), [(token.as_str(), kind)]);
         }
         for text in ["eyJ", "eyJhbG.eyJzdWI", "Say heyJude to eyJ."] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_text_with_full_width_characters() {
+        for (text, expected, kind) in [
+            (
+                "口座：ＤＥ８９　３７０４　００４４　０５３２　０１３０　００",
+                "ＤＥ８９　３７０４　００４４　０５３２　０１３０　００",
+                SensitiveKind::BankAccount,
+            ),
+            (
+                "連絡先：ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ、東京",
+                "ｊａｎｅ＠ｅｘａｍｐｌｅ．ｃｏｍ",
+                SensitiveKind::Email,
+            ),
+            (
+                "電話０３－１２３４－５６７８まで",
+                "０３－１２３４－５６７８",
+                SensitiveKind::PhoneNumber,
+            ),
+            (
+                "カード 4111　1111 １１１１ １１１１。",
+                "4111　1111 １１１１ １１１１",
+                SensitiveKind::CardNumber,
+            ),
+            (
+                "ＩＰ：１９２．１６８．１０．４",
+                "１９２．１６８．１０．４",
+                SensitiveKind::IpAddress,
+            ),
+            (
+                "ＰＡＳＳＷＯＲＤ＝ｈｕｎｔｅｒ２",
+                "ｈｕｎｔｅｒ２",
+                SensitiveKind::Secret,
+            ),
+        ] {
+            assert_eq!(found(text), [(expected, kind)], "{text}");
+        }
+        for text in [
+            "売上は１，２３４，５６７円（前年比　１２．５％）です。",
+            "２０２６－１２－２８　１０：３０：１５",
+            "東京都千代田区１－２－３　第２ビル　１０階",
+        ] {
             assert_eq!(found(text), [], "{text}");
         }
     }

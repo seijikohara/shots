@@ -7,8 +7,9 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 /// A list of words, such as the name of a customer or of a project.
 ///
-/// The search ignores the case and the width of the characters. For example,
-/// `ａｃｍｅ` is equal to `ACME`.
+/// The search ignores the case and the width of the characters, and the spaces.
+/// For example, `ａｃｍｅ` is equal to `ACME`, and `BlueHeron` is equal to
+/// `Blue  Heron`.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PrivateWords(Vec<String>);
 
@@ -37,8 +38,12 @@ impl PrivateWords {
     pub fn add(&mut self, word: &str) -> bool {
         // A line break separates the words in the settings.
         let word = word.split_whitespace().collect::<Vec<_>>().join(" ");
-        let folded = Folded::new(&word).text;
-        let is_new = !folded.is_empty() && self.0.iter().all(|old| Folded::new(old).text != folded);
+        let folded = Folded::new(&word);
+        let is_equal = |old: &String| {
+            let old = Folded::new(old);
+            old.text == folded.text && old.spaces == folded.spaces
+        };
+        let is_new = !folded.text.is_empty() && !self.0.iter().any(is_equal);
         if is_new {
             self.0.push(word);
         }
@@ -68,9 +73,12 @@ impl fmt::Debug for PrivateWords {
     }
 }
 
-/// A text in which the case and the width of the characters are equal.
+/// A text without spaces in which the case and the width of the characters are
+/// equal.
 struct Folded {
     text: String,
+    /// The positions in the folded text at which the original text has spaces.
+    spaces: Vec<usize>,
     /// The end of each visible character in the folded text, and its range in
     /// the original text.
     characters: Vec<(usize, Range<usize>)>,
@@ -80,28 +88,60 @@ impl Folded {
     fn new(original: &str) -> Self {
         let normalizer = ComposingNormalizerBorrowed::new_nfkc();
         let mut text = String::with_capacity(original.len());
-        let characters = original
-            .grapheme_indices(true)
-            .map(|(start, character)| {
-                text.push_str(&normalizer.normalize(character).to_lowercase());
-                (text.len(), start..start + character.len())
-            })
-            .collect();
-        Self { text, characters }
+        let mut spaces = Vec::new();
+        let mut characters = Vec::with_capacity(original.len());
+        for (start, character) in original.grapheme_indices(true) {
+            if character.chars().all(char::is_whitespace) {
+                spaces.push(text.len());
+                continue;
+            }
+            text.push_str(&normalizer.normalize(character).to_lowercase());
+            characters.push((text.len(), start..start + character.len()));
+        }
+        spaces.dedup();
+        Self {
+            text,
+            spaces,
+            characters,
+        }
     }
 
     /// Returns all positions of `word` in the original text.
     fn find(&self, word: &str) -> Vec<Range<usize>> {
-        let word = Self::new(word).text;
+        let word = Self::new(word);
         let mut found = Vec::new();
         let mut position = 0;
-        while let Some(offset) = self.text[position..].find(&word) {
+        while let Some(offset) = self.text[position..].find(&word.text) {
             let start = position + offset;
-            found.extend(self.original_range(start..start + word.len()));
+            let range = start..start + word.text.len();
+            if self.is_match(range.clone(), &word) {
+                found.extend(self.original_range(range));
+            }
             // The next word can start inside the current one.
             position = start + self.text[start..].chars().next().map_or(1, char::len_utf8);
         }
         found
+    }
+
+    /// Returns whether `range` is really the word. The end of one word and the
+    /// start of the next one, such as `ac me` in `Mac menu`, are not a word.
+    fn is_match(&self, range: Range<usize>, word: &Self) -> bool {
+        let has_other_space = self.spaces.iter().any(|&space| {
+            range.start < space
+                && space < range.end
+                && !word.spaces.contains(&(space - range.start))
+        });
+        !has_other_space || !(self.is_inside_word(range.start) || self.is_inside_word(range.end))
+    }
+
+    /// Returns whether a position is between two letters or digits of a word.
+    /// Scripts without lower case, such as Japanese, do not separate words.
+    fn is_inside_word(&self, position: usize) -> bool {
+        let is_letter = |character: char| character.is_lowercase() || character.is_numeric();
+        let (before, after) = self.text.split_at(position);
+        !self.spaces.contains(&position)
+            && before.ends_with(is_letter)
+            && after.starts_with(is_letter)
     }
 
     fn original_range(&self, range: Range<usize>) -> Option<Range<usize>> {
@@ -143,6 +183,25 @@ mod tests {
             ("株", "㈱アクメ", "㈱"),
         ] {
             assert_eq!(found(&words(&[word]), text), [expected], "{word}");
+        }
+    }
+
+    #[test]
+    fn ignores_different_spaces() {
+        for (word, text, expected) in [
+            ("Project Falcon", "the ProjectFalcon plan", "ProjectFalcon"),
+            ("Project Falcon", "Project  Falconry", "Project  Falcon"),
+            ("Project Falcon", "Project　Falcon", "Project　Falcon"),
+            ("ProjectFalcon", "(Project Falcon)", "Project Falcon"),
+            ("山田太郎", "担当は山田　太郎です", "山田　太郎"),
+            ("山田 太郎", "担当は山田太郎です", "山田太郎"),
+        ] {
+            assert_eq!(found(&words(&[word]), text), [expected], "{word}");
+        }
+        // A space between two other words does not create a private word.
+        let list = words(&["IT", "acme"]);
+        for text in ["I think so", "Mac menu", "hi there", "an ac meter"] {
+            assert_eq!(found(&list, text), Vec::<&str>::new(), "{text}");
         }
     }
 
