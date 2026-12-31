@@ -67,6 +67,9 @@ const MAX_REPLACED_PART: f32 = 1. / 8.;
 /// another position. A shorter part also occurs again in a correct image.
 const MIN_REPEATED_PART: f32 = 0.7;
 
+/// A column with fewer parts does not show whether it moves.
+const MIN_COLUMN_PARTS: usize = 4;
+
 /// The number of votes of a row in the middle of a picture.
 const MAX_WEIGHT: f32 = 1_000.;
 /// The number of votes for content that never changes.
@@ -209,6 +212,9 @@ struct Shift {
     distance: isize,
     /// The rows without the bars that hide a part of the common content.
     visible: Range<usize>,
+    /// The rows without any bar. The range can also exclude content that is equal
+    /// in both pictures.
+    content: Range<usize>,
 }
 
 impl Shift {
@@ -365,7 +371,11 @@ impl<'a> Difference<'a> {
         let is_match = distance.unsigned_abs() as f32 <= MAX_MOVEMENT * visible.len() as f32
             && count >= MIN_ROWS
             && different as f32 <= MAX_DIFFERENT_ROWS * count as f32;
-        is_match.then_some(Shift { distance, visible })
+        is_match.then(|| Shift {
+            distance,
+            visible,
+            content: self.rows.clone(),
+        })
     }
 
     /// Returns whether the content stayed, and only an insertion point or a small
@@ -496,8 +506,15 @@ struct Column {
     moving: usize,
     /// The number of parts that stayed.
     fixed: usize,
-    /// The first row and the last row that stayed.
+    /// The first row and the last row that stayed in the middle of the pictures.
     fixed_rows: Option<(usize, usize)>,
+}
+
+impl Column {
+    /// Returns whether the column stays, or `None` if it has almost no content.
+    fn is_fixed(&self) -> Option<bool> {
+        (self.moving + self.fixed >= MIN_COLUMN_PARTS).then_some(self.moving <= self.fixed)
+    }
 }
 
 /// An image that grows with each picture of a scrolling area.
@@ -596,7 +613,7 @@ impl Stitcher {
             }
             Movement::By(shift) => {
                 self.unclear = None;
-                self.observe_columns(&frame, shift.distance);
+                self.observe_columns(&frame, &shift);
                 self.top += shift.distance;
                 let is_complete = self.vote(&frame);
                 self.last = frame;
@@ -757,28 +774,39 @@ impl Stitcher {
         tops.any(|top| top != self.top && is_repetition(top))
     }
 
-    /// Records which columns move. The bars at the upper edge and at the lower
-    /// edge have no influence.
-    fn observe_columns(&mut self, frame: &Frame, distance: isize) {
+    /// Records which columns move. A bar at the upper edge or at the lower edge
+    /// hides the content of a column, so its rows have no influence.
+    fn observe_columns(&mut self, frame: &Frame, shift: &Shift) {
         let height = self.picture_height();
-        for row in (height / 4).max(1)..height * 3 / 4 {
-            let old_row = row.wrapping_add_signed(distance);
-            if old_row >= height {
+        let middle = height / 4..height * 3 / 4;
+        // The first row has a part of the bar above it.
+        for row in shift.content.start + 1..shift.content.end {
+            // Near one edge, the content is visible only in the other picture.
+            let old_row = row.wrapping_add_signed(shift.distance);
+            let new_row = row.wrapping_add_signed(-shift.distance);
+            let (picture, other, moved_row) = if shift.content.contains(&old_row) {
+                (frame, &self.last, old_row)
+            } else {
+                (&self.last, frame, new_row)
+            };
+            if !shift.content.contains(&moved_row) {
                 continue;
             }
             for (index, column) in self.columns.iter_mut().enumerate() {
-                let cell = frame.cell(row, index);
-                if cell == frame.cell(row - 1, index) {
+                let cell = picture.cell(row, index);
+                if cell == picture.cell(row - 1, index) {
                     continue;
                 }
-                let stayed = cell == self.last.cell(row, index);
-                let moved = cell == self.last.cell(old_row, index);
+                let stayed = cell == other.cell(row, index);
+                let moved = cell == other.cell(moved_row, index);
                 if moved && !stayed {
                     column.moving += 1;
                 } else if stayed && !moved {
                     column.fixed += 1;
-                    let (first, last) = column.fixed_rows.unwrap_or((row, row));
-                    column.fixed_rows = Some((first.min(row), last.max(row)));
+                    if middle.contains(&row) {
+                        let (first, last) = column.fixed_rows.unwrap_or((row, row));
+                        column.fixed_rows = Some((first.min(row), last.max(row)));
+                    }
                 }
             }
         }
@@ -803,15 +831,18 @@ impl Stitcher {
     fn fixed_length(&self, order: impl Iterator<Item = usize>) -> usize {
         let columns = order
             .map(|index| self.columns[index])
-            .take_while(|column| column.moving <= column.fixed);
+            .take_while(|column| column.is_fixed() != Some(false));
         let mut length = 0;
         let mut rows: Option<(usize, usize)> = None;
         for (index, column) in columns.enumerate() {
-            let Some((first, last)) = column.fixed_rows else {
+            // The space beside a text in the bar has no content.
+            if column.is_fixed().is_none() {
                 continue;
-            };
+            }
             length = index + 1;
-            rows = Some(rows.map_or((first, last), |(a, b)| (a.min(first), b.max(last))));
+            if let Some((first, last)) = column.fixed_rows {
+                rows = Some(rows.map_or((first, last), |(a, b)| (a.min(first), b.max(last))));
+            }
         }
         // A floating button is not as high as a side bar.
         let is_high = rows.is_some_and(|(first, last)| last - first >= self.picture_height() / 4);
@@ -1016,6 +1047,79 @@ mod tests {
             write(&mut expected, 4, line * LINE + 3, 30, 500 + line);
         }
         assert_same(&result, &expected);
+    }
+
+    #[test]
+    fn a_fixed_side_bar_can_have_lines_with_different_lengths() {
+        let mut page = page(60);
+        let height = page.height();
+        paint(&mut page, 0, 0, 64, height, [230, 220, 210, 255]);
+        // The longest line is near the lower edge.
+        let cover = |image: &mut Bitmap| {
+            for (line, width) in [16, 20, 16, 12, 16, 20, 16, 12, 40].into_iter().enumerate() {
+                paint(image, 8, line * LINE + 3, 4, 4, INK);
+                write(image, 20, line * LINE + 3, width, 500 + line);
+            }
+        };
+        for tops in [&[0, 10, 30][..], &[0, 30, 75, 110]] {
+            let result = join(&page, tops, |image, _| cover(image));
+            let mut expected = part(&page, 0, tops[tops.len() - 1] + HEIGHT);
+            cover(&mut expected);
+            assert_same(&result, &expected);
+        }
+    }
+
+    /// Joins pictures with a header and a footer. The parts `movements` of the
+    /// visible height limit each movement. Returns the number of wrong images
+    /// and the number of images.
+    fn join_with_bars(
+        contents: &[Content],
+        (header, footer): (usize, usize),
+        movements: Range<usize>,
+    ) -> (Vec<String>, usize) {
+        let cover = |image: &mut Bitmap| {
+            let height = image.height();
+            paint(image, 0, 0, WIDTH, header, [200, 90, 10, 255]);
+            paint(image, 0, height - footer, WIDTH, footer, [90, 200, 10, 255]);
+        };
+        let visible = HEIGHT - header - footer;
+        let (mut errors, mut count) = (Vec::new(), 0);
+        for (content, seed) in contents
+            .iter()
+            .flat_map(|content| (0..30).map(move |seed| (*content, seed)))
+        {
+            let page = similar_rows(content, seed);
+            let mut random = random(seed + 2_000);
+            let picture = |top: usize| {
+                let mut picture = part(&page, top, HEIGHT);
+                cover(&mut picture);
+                picture
+            };
+            let mut top = 0;
+            let mut stitcher = Stitcher::new(picture(top));
+            for _ in 0..8 {
+                let next = top + random(movements.clone()) * visible / 100;
+                // The user returns if the position is not clear.
+                match stitcher.add(picture(next)).unwrap() {
+                    Step::Moved => top = next,
+                    _ => assert_eq!(stitcher.add(picture(top)), Ok(Step::Still)),
+                }
+            }
+            let mut expected = part(&page, 0, top + HEIGHT);
+            cover(&mut expected);
+            let result = stitcher.finish();
+            count += 1;
+            if result != expected {
+                errors.push(format!("{content:?} {seed} {top}"));
+            }
+        }
+        (errors, count)
+    }
+
+    #[test]
+    fn a_footer_does_not_hide_the_content_after_large_movements() {
+        let (errors, count) = join_with_bars(&DIFFERENT_ROWS, (0, 22), 35..51);
+        assert!(errors.is_empty(), "{} of {count}: {errors:?}", errors.len());
     }
 
     /// Creates a table in which only the numbers of the rows are different.
