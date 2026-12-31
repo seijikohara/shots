@@ -1181,14 +1181,15 @@ impl Stitcher {
     /// Removes the space below the end of the content. macOS moves the content too
     /// far at the end of a page, and then it returns.
     fn remove_space_below_the_end(&mut self, columns: &[usize]) {
-        let Some((_, lowest_top)) = &self.lowest else {
+        let Some((lowest, lowest_top)) = &self.lowest else {
             return;
         };
         let row_length = self.row_length();
-        // The rows that only the pictures below the last one show.
-        let rows = [self.top, *lowest_top].map(|top| top + self.content_end as isize);
-        let [start, end] = rows.map(|row| usize::try_from(row).unwrap_or_default() * row_length);
-        let Some(space) = self.pixels.get(start..end) else {
+        // The rows that only the pictures below the last one show. In the image, rows
+        // without votes can contain the bar at the lower edge of an earlier picture.
+        let end = self.content_end;
+        let start = end.saturating_sub(lowest_top.abs_diff(self.top));
+        let Some(space) = lowest.bytes().get(start * row_length..end * row_length) else {
             return;
         };
         // The scrollbar is visible during the movement.
@@ -2101,6 +2102,31 @@ mod tests {
                 assert_eq!(stitcher.add(picture), Ok(Step::Moved), "{distance} {top}");
             }
             assert_same(&stitcher.finish(), &expected);
+        }
+    }
+
+    #[test]
+    fn a_return_keeps_the_last_rows_of_a_picture_above_a_footer() {
+        const FOOTER: usize = 24;
+        const LOWEST: usize = 100;
+        let mut page = page(30);
+        // The columns of the picture have different colors, and all rows are equal.
+        for column in 0..WIDTH / 8 {
+            let shade = 60 + 9 * column as u8;
+            let y = LOWEST + HEIGHT - FOOTER - 40;
+            paint(&mut page, 8 * column, y, 8, 80, [shade, 90, 200, 255]);
+        }
+        let footer = |image: &mut Bitmap, _| {
+            let top = image.height() - FOOTER;
+            paint(image, 0, top, WIDTH, FOOTER, [200, 90, 10, 255]);
+            write(image, 8, top + 2, 100, 7);
+        };
+        let mut expected = part(&page, 0, LOWEST + HEIGHT);
+        footer(&mut expected, 0);
+        for distance in [10, 20, 30] {
+            let up = (LOWEST - distance..=LOWEST - 10).rev().step_by(10);
+            let tops: Vec<usize> = (0..=LOWEST).step_by(10).chain(up).collect();
+            assert_same(&join(&page, &tops, footer), &expected);
         }
     }
 
