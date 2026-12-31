@@ -9,6 +9,7 @@ use shots_macos::NativeWindow;
 
 use crate::{
     capture,
+    scroll::Status,
     theme::{ActiveTheme as _, tabular_digits},
     ui::components::{Button, floating},
     windows,
@@ -23,18 +24,26 @@ const MENU_BAR: Pixels = px(38.);
 
 /// The state of a capture while the user scrolls.
 pub struct ScrollPanel {
-    /// The current number of rows of the image.
-    height: usize,
+    status: Status,
 }
 
 impl ScrollPanel {
-    pub fn new(height: usize) -> Self {
-        Self { height }
+    pub fn new(status: Status) -> Self {
+        Self { status }
     }
 
-    pub fn set_height(&mut self, height: usize, cx: &mut Context<Self>) {
-        self.height = height;
+    pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        self.status = status;
         cx.notify();
+    }
+
+    /// Returns what the user must do.
+    fn text(&self) -> String {
+        if self.status.is_lost {
+            "Position lost. Scroll back slowly".to_owned()
+        } else {
+            format!("Scroll slowly. Height: {} px", self.status.height)
+        }
     }
 }
 
@@ -57,7 +66,9 @@ pub async fn open(
             window_background: WindowBackgroundAppearance::Transparent,
             ..WindowOptions::default()
         };
-        cx.open_window(options, |_, cx| cx.new(|_| ScrollPanel::new(0)))
+        cx.open_window(options, |_, cx| {
+            cx.new(|_| ScrollPanel::new(Status::default()))
+        })
     });
     let window = window.await?;
     let native = window.update(cx, |_, window, _| NativeWindow::new(window))?;
@@ -92,7 +103,7 @@ fn origin(area: Bounds<Pixels>, display: Size<Pixels>) -> Point<Pixels> {
 
 impl Render for ScrollPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = format!("Scroll slowly. Height: {} px", self.height);
+        let text = self.text();
         div()
             .size_full()
             .flex()
@@ -136,6 +147,13 @@ impl Render for ScrollPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_explains_how_to_continue() {
+        let text = |height, is_lost| ScrollPanel::new(Status { height, is_lost }).text();
+        assert_eq!(text(1_200, false), "Scroll slowly. Height: 1200 px");
+        assert_eq!(text(1_200, true), "Position lost. Scroll back slowly");
+    }
 
     #[test]
     fn the_panel_is_outside_the_area_if_possible() {

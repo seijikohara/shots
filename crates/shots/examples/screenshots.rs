@@ -26,6 +26,7 @@ use shots::{
     actions::{self, SelectTool},
     assets::Assets,
     fixtures,
+    scroll::Status,
     settings::Settings,
     theme::Theme,
     ui::{
@@ -177,13 +178,18 @@ fn main() -> Result<()> {
             pointer,
             |window, cx| Overlay::on_single_screen(fixtures::screen(), Purpose::Scroll, window, cx),
         )?;
-        output.window(
-            "scroll-panel-light",
-            Theme::light,
-            scroll_panel::SIZE,
-            [],
-            |_, _| ScrollPanel::new(12_345),
-        )?;
+        for (name, is_lost) in [
+            ("scroll-panel-light", false),
+            ("scroll-panel-lost-light", true),
+        ] {
+            let status = Status {
+                height: 12_345,
+                is_lost,
+            };
+            output.window(name, Theme::light, scroll_panel::SIZE, [], |_, _| {
+                ScrollPanel::new(status)
+            })?;
+        }
         // The window closes immediately if the terminal can record the screen.
         let permission = size(px(460.), px(330.));
         let result = output.window(

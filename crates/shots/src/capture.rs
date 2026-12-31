@@ -290,10 +290,10 @@ fn record_scroll<C>(
         let recording = match with_timeout(prepare, &executor).await {
             Ok(capture) => {
                 let capture = async || with_timeout(capture(), &executor).await;
-                let on_height = |height| {
-                    let _ = panel.update(cx, |panel, _, cx| panel.set_height(height, cx));
+                let on_status = |status| {
+                    let _ = panel.update(cx, |panel, _, cx| panel.set_status(status, cx));
                 };
-                scroll::record(capture, receiver, on_height, &executor).await
+                scroll::record(capture, receiver, on_status, &executor).await
             }
             Err(error) => Err(error),
         };

@@ -27,6 +27,15 @@ pub enum Reason {
     Capture(#[from] Error),
 }
 
+/// The state of a capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// The current number of rows of the image.
+    pub height: usize,
+    /// Whether the user must scroll back to continue.
+    pub is_lost: bool,
+}
+
 /// The image of the scrolled content.
 #[derive(Debug)]
 pub struct Recording {
@@ -52,20 +61,24 @@ impl Recording {
 }
 
 /// Takes pictures until `end` receives a value or the image cannot become
-/// longer. `on_height` receives the current number of rows.
+/// longer. `on_status` receives each new state.
 ///
 /// An error of the first picture is an error of the function. After a later
 /// error, the result contains the image up to this error.
 pub async fn record(
     capture: impl AsyncFn() -> Result<Capture, Error>,
     mut end: oneshot::Receiver<()>,
-    mut on_height: impl FnMut(usize),
+    mut on_status: impl FnMut(Status),
     executor: &BackgroundExecutor,
 ) -> Result<Recording, Error> {
     let first = capture().await?;
     let scale = first.scale;
     let mut stitcher = Stitcher::new(first.image);
-    on_height(stitcher.height());
+    let mut status = Status {
+        height: stitcher.height(),
+        is_lost: false,
+    };
+    on_status(status);
     let mut last_movement = executor.now();
     let mut unclear = None;
     let reason = loop {
@@ -87,13 +100,20 @@ pub async fn record(
         unclear = match result {
             Ok(Step::Moved) => {
                 last_movement = executor.now();
-                on_height(stitcher.height());
                 None
             }
             Ok(Step::Still) => None,
             Ok(Step::Unclear(unclear)) => Some(unclear),
             Err(error) => break Some(error.into()),
         };
+        let current = Status {
+            height: stitcher.height(),
+            is_lost: unclear.is_some(),
+        };
+        if current != status {
+            status = current;
+            on_status(status);
+        }
         if executor.now() - last_movement >= IDLE_LIMIT {
             break Some(Reason::Idle);
         }
@@ -143,20 +163,20 @@ mod tests {
     fn start(
         capture: impl AsyncFn() -> Result<Capture, Error> + 'static,
         cx: &TestAppContext,
-    ) -> (oneshot::Sender<()>, Rc<Cell<usize>>, Output) {
+    ) -> (oneshot::Sender<()>, Rc<Cell<Status>>, Output) {
         let (end, receiver) = oneshot::channel();
-        let (height, output) = (Rc::new(Cell::new(0)), Output::default());
-        let (current, result) = (height.clone(), output.clone());
+        let (status, output) = (Rc::<Cell<Status>>::default(), Output::default());
+        let (current, result) = (status.clone(), output.clone());
         let executor = cx.background_executor.clone();
         cx.foreground_executor()
             .spawn(async move {
-                let on_height = |height| current.set(height);
-                let recording = record(capture, receiver, on_height, &executor).await;
+                let on_status = |status| current.set(status);
+                let recording = record(capture, receiver, on_status, &executor).await;
                 *result.borrow_mut() = Some(recording);
             })
             .detach();
         cx.run_until_parked();
-        (end, height, output)
+        (end, status, output)
     }
 
     fn wait(count: u32, cx: &TestAppContext) {
@@ -172,10 +192,10 @@ mod tests {
 
     #[gpui::test]
     fn the_user_ends_the_capture(cx: &mut TestAppContext) {
-        let (end, height, output) = start(pictures(vec![0, 40, 130, 200]), cx);
-        assert_eq!(height.get(), HEIGHT);
+        let (end, status, output) = start(pictures(vec![0, 40, 130, 200]), cx);
+        assert_eq!(status.get().height, HEIGHT);
         wait(5, cx);
-        assert_eq!(height.get(), 200 + HEIGHT);
+        assert_eq!(status.get().height, 200 + HEIGHT);
         assert!(output.borrow().is_none());
         end.send(()).unwrap();
         cx.run_until_parked();
@@ -214,9 +234,16 @@ mod tests {
     #[gpui::test]
     fn a_return_after_a_fast_movement_completes_the_image(cx: &mut TestAppContext) {
         let tops = vec![0, 40, 700, 600, 500, 400, 300, 100, 200, 300];
-        let (end, height, output) = start(pictures(tops), cx);
-        wait(7, cx);
-        assert_eq!(height.get(), 100 + HEIGHT);
+        let (end, status, output) = start(pictures(tops), cx);
+        let state = |height, is_lost| Status { height, is_lost };
+        wait(1, cx);
+        assert_eq!(status.get(), state(40 + HEIGHT, false));
+        for _ in 0..5 {
+            wait(1, cx);
+            assert_eq!(status.get(), state(40 + HEIGHT, true));
+        }
+        wait(1, cx);
+        assert_eq!(status.get(), state(100 + HEIGHT, false));
         wait(3, cx);
         end.send(()).unwrap();
         cx.run_until_parked();
