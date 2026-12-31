@@ -1,9 +1,15 @@
 //! The panel that ends a capture while the user scrolls.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, DisplayId, Pixels, Point, Render, Size, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    prelude::*, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    component::{
+        Sizable as _,
+        button::{Button, ButtonVariants as _},
+    },
+    div, point,
+    prelude::*,
+    px, size,
 };
 use shots_document::Unclear;
 use shots_macos::NativeWindow;
@@ -11,8 +17,8 @@ use shots_macos::NativeWindow;
 use crate::{
     capture,
     scroll::Status,
-    theme::{ActiveTheme as _, tabular_digits},
-    ui::components::{Button, floating},
+    theme::{BODY, tabular_digits},
+    ui::components::floating,
     windows,
 };
 
@@ -24,6 +30,9 @@ const MARGIN: Pixels = px(8.);
 const MENU_BAR: Pixels = px(38.);
 
 /// The state of a capture while the user scrolls.
+///
+/// The app draws the panel, because the notifications of the library appear only
+/// inside a window of the app.
 pub struct ScrollPanel {
     status: Status,
 }
@@ -55,8 +64,8 @@ impl ScrollPanel {
 pub async fn open(
     area: Bounds<Pixels>,
     display_id: Option<DisplayId>,
-    cx: &mut gpui::AsyncApp,
-) -> gpui::Result<WindowHandle<ScrollPanel>> {
+    cx: &mut gpui_kit::AsyncApp,
+) -> gpui_kit::Result<WindowHandle<ScrollPanel>> {
     let window = cx.update(|cx: &mut App| {
         let origin = origin(area, windows::display_size(display_id, cx));
         let options = WindowOptions {
@@ -113,9 +122,9 @@ impl Render for ScrollPanel {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(13.))
+            .text_size(BODY)
             .child(
-                floating(cx.theme())
+                floating(cx)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -125,22 +134,30 @@ impl Render for ScrollPanel {
                     .child(
                         div()
                             .id("scroll-status")
-                            .role(gpui::Role::Status)
+                            .role(gpui_kit::Role::Status)
                             .aria_label(text.clone())
                             .mr_2()
                             .font_features(tabular_digits())
                             .child(text),
                     )
-                    .child(div().debug_selector(|| "scroll-cancel".to_owned()).child(
-                        Button::new("cancel", "Cancel").on_click(|_, window, cx| {
-                            window.remove_window();
-                            cx.defer(capture::cancel);
-                        }),
-                    ))
+                    .child(
+                        div().debug_selector(|| "scroll-cancel".to_owned()).child(
+                            Button::new("cancel")
+                                .label("Cancel")
+                                .outline()
+                                .small()
+                                .on_click(|_, window, cx| {
+                                    window.remove_window();
+                                    cx.defer(capture::cancel);
+                                }),
+                        ),
+                    )
                     .child(
                         div().debug_selector(|| "scroll-done".to_owned()).child(
-                            Button::new("done", "Done")
+                            Button::new("done")
+                                .label("Done")
                                 .primary()
+                                .small()
                                 .on_click(|_, _, cx| capture::finish_scroll(cx)),
                         ),
                     ),

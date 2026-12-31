@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use gpui::{App, Global};
+use gpui_kit::{App, Global};
 use shots_document::PrivateWords;
 use shots_macos::{Encoding, Shortcut, read_text, write_text};
 

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use gpui::{
+use gpui_kit::{
     Bounds, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels,
     RenderImage, StrokeOptions, Window, point, px, size,
 };
@@ -14,19 +14,19 @@ use crate::picture::render_image;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// The position of the upper left pixel of the image in the window.
-    pub origin: gpui::Point<Pixels>,
+    pub origin: gpui_kit::Point<Pixels>,
     /// The number of points for each pixel.
     pub zoom: f32,
 }
 
 impl View {
     /// Converts a position in the image to a position in the window.
-    pub fn to_window(self, position: Point) -> gpui::Point<Pixels> {
+    pub fn to_window(self, position: Point) -> gpui_kit::Point<Pixels> {
         self.origin + point(px(position.x * self.zoom), px(position.y * self.zoom))
     }
 
     /// Converts a position in the window to a position in the image.
-    pub fn to_image(self, position: gpui::Point<Pixels>) -> Point {
+    pub fn to_image(self, position: gpui_kit::Point<Pixels>) -> Point {
         let offset = position - self.origin;
         shots_document::point(offset.x.as_f32() / self.zoom, offset.y.as_f32() / self.zoom)
     }
@@ -47,7 +47,7 @@ impl View {
 pub fn hsla(color: Color) -> Hsla {
     let [red, green, blue, alpha] =
         [color.red, color.green, color.blue, color.alpha].map(|value| f32::from(value) / 255.);
-    gpui::Rgba {
+    gpui_kit::Rgba {
         r: red,
         g: green,
         b: blue,

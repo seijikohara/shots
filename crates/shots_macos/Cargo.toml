@@ -26,7 +26,6 @@ objc2-foundation.workspace = true
 objc2-image-io.workspace = true
 objc2-screen-capture-kit.workspace = true
 objc2-service-management.workspace = true
-objc2-uniform-type-identifiers.workspace = true
 objc2-vision.workspace = true
 raw-window-handle.workspace = true
 shots_document.workspace = true

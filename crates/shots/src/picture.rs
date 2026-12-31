@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use gpui_kit::RenderImage;
 use image::{Frame, RgbaImage};
 use shots_document::{Bitmap, Pixels, Rect, Size, size};
 use shots_macos::Capture;

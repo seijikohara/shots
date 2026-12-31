@@ -2,29 +2,31 @@
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-use gpui::{
-    App, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton, NoopTextSystem,
-    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+use gpui_kit::{
+    AnyWindowHandle, App, Context, Entity, HeadlessAppContext, Modifiers, MouseButton,
+    NoopTextSystem, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, point, px,
+    size, test::TestWindowExt as _,
 };
-use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
+use shots_document::{Color, Method, Pixels as _, PrivateWords, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
 
 use crate::{
-    actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool},
+    actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool, Undo},
     assets::Assets,
     fixtures,
     login_item::fake::FakeLoginItem,
     output::Job,
-    settings::{FileFormat, Resolution, Settings, Storage},
-    theme::Theme,
+    settings::{CaptureKind, FileFormat, Resolution, Settings, Storage},
+    theme,
     ui::{
         editor::Editor,
-        preferences::{LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
+        preferences::{self, LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
+    windows,
 };
 
 /// A window that shows the fixture at a zoom of 50 % of its pixels.
-const WINDOW: gpui::Size<Pixels> = size(px(1_180.), px(800.));
+const WINDOW: gpui_kit::Size<Pixels> = size(px(1_180.), px(800.));
 /// The position of the upper left corner of the image in the window.
 const ORIGIN: (f32, f32) = (143., 106.);
 
@@ -35,7 +37,8 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 
 /// Sets the state that every window needs.
 fn init(cx: &mut App) {
-    cx.set_global(Theme::dark());
+    gpui_kit::init(cx);
+    theme::init(cx);
     cx.set_global(Settings::default());
     cx.set_global(Storage(|_, _| {}));
     actions::init(cx);
@@ -51,13 +54,27 @@ fn open_file(
     cx: &mut TestAppContext,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
     cx.update(init);
-    let window = cx.open_window(WINDOW, |window, cx| {
+    open_view(WINDOW, cx, |window, cx| {
         Editor::new(fixtures::screenshot(), state, file, window, cx)
+    })
+}
+
+/// Opens a window with the same root as in the app.
+fn open_view<V: Render + 'static>(
+    size: gpui_kit::Size<Pixels>,
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+) -> (Entity<V>, &mut VisualTestContext) {
+    let window = cx.open_window(size, |window, cx| windows::root(window, cx, build));
+    let window = AnyWindowHandle::from(window);
+    let view = cx.update(|cx| {
+        let views = windows::windows_with(cx).into_iter();
+        let mut views = views.filter(|(handle, _)| *handle == window);
+        views.next().unwrap().1
     });
-    let editor = window.root(cx).unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.run_until_parked();
-    (editor, cx)
+    (view, cx)
 }
 
 fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
@@ -80,7 +97,7 @@ fn state(editor: &Entity<Editor>, cx: &VisualTestContext) -> State {
     editor.read_with(cx, |editor, _| editor.state().clone())
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_drag_draws_an_arrow(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -101,14 +118,14 @@ fn a_drag_draws_an_arrow(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), drawn);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_without_a_drag_draws_nothing(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_click(at(100., 100.), Modifiers::default());
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_keyboard_writes_a_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -141,7 +158,7 @@ fn the_keyboard_writes_a_text(cx: &mut TestAppContext) {
     assert_eq!(texts(&state(&editor, cx)), Vec::<String>::new());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_selection_moves_and_disappears(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("r");
@@ -169,7 +186,7 @@ fn the_selection_moves_and_disappears(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 1);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_handle_changes_the_size(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("r");
@@ -186,7 +203,7 @@ fn a_handle_changes_the_size(cx: &mut TestAppContext) {
     assert_eq!(area, shots_document::rect(200., 200., 400., 300.));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_crop_changes_the_size_of_the_result(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -202,7 +219,7 @@ fn a_crop_changes_the_size_of_the_result(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_shift_key_selects_several_annotations(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("l");
@@ -221,7 +238,7 @@ fn the_shift_key_selects_several_annotations(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn numbers_count_up(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("n");
@@ -240,7 +257,7 @@ fn numbers_count_up(cx: &mut TestAppContext) {
     assert_eq!(values, [1, 2, 3]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_copy_contains_no_redacted_pixels(cx: &mut TestAppContext) {
     let (_, cx) = open(fixtures::annotations(), cx);
     cx.executor().allow_parking();
@@ -252,7 +269,7 @@ fn the_copy_contains_no_redacted_pixels(cx: &mut TestAppContext) {
     let image = item
         .into_entries()
         .find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image) => Some(image),
+            gpui_kit::ClipboardEntry::Image(image) => Some(image),
             _ => None,
         })
         .unwrap();
@@ -283,19 +300,21 @@ fn compare_with_export(state: State) -> Option<(f32, f32)> {
     const STRONG: u8 = 64;
 
     // A virtual machine can have no graphics processor.
-    gpui_platform::current_headless_renderer().ok()??;
+    gpui_kit::platform::current_headless_renderer().ok()??;
     // The text system of macOS needs the main thread. The image does not use it,
     // because its texts are outlines.
     let text_system = Arc::new(NoopTextSystem::new());
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(init);
     let shown = state.clone();
     let window = cx
         .open_window(WINDOW, |window, cx| {
-            gpui::AppContext::new(cx, |cx| {
-                Editor::new(fixtures::screenshot(), shown, None, window, cx)
+            gpui_kit::AppContext::new(cx, |cx| {
+                windows::root(window, cx, |window, cx| {
+                    Editor::new(fixtures::screenshot(), shown, None, window, cx)
+                })
             })
         })
         .unwrap();
@@ -371,7 +390,7 @@ fn a_cover_has_its_exact_color() {
 
 // Commands during another action
 
-#[gpui::test]
+#[gpui_kit::test]
 fn undo_during_a_drag_ends_only_the_drag(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -393,7 +412,7 @@ fn undo_during_a_drag_ends_only_the_drag(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_command_during_a_drag_is_its_own_step(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -407,7 +426,7 @@ fn a_command_during_a_drag_is_its_own_step(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), drawn);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn another_tool_during_a_crop_leaves_no_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -423,7 +442,7 @@ fn another_tool_during_a_crop_leaves_no_crop(cx: &mut TestAppContext) {
     assert_eq!(state.annotations.len(), 1, "the rectangle tool is active");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_escape_key_restores_the_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -438,16 +457,13 @@ fn the_escape_key_restores_the_crop(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_window_has_its_own_tool(cx: &mut TestAppContext) {
     let (first, first_cx) = open(State::default(), cx);
     first_cx.simulate_keystrokes("r c");
-    let second = first_cx.cx.open_window(WINDOW, |window, cx| {
+    let (second_editor, second) = open_view(WINDOW, &mut first_cx.cx, |window, cx| {
         Editor::new(fixtures::screenshot(), State::default(), None, window, cx)
     });
-    let second_editor = second.root(&mut first_cx.cx).unwrap();
-    let second = VisualTestContext::from_window(second.into(), &first_cx.cx).into_mut();
-    second.run_until_parked();
     // A new window starts with the last tool that draws something.
     drag(second, at(100., 100.), at(200., 150.));
     let drawn = state(&second_editor, second);
@@ -474,7 +490,7 @@ fn text_of(state: &State) -> Option<&str> {
         })
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_escape_key_during_a_text_selection_keeps_the_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -489,7 +505,7 @@ fn the_escape_key_during_a_text_selection_keeps_the_text(cx: &mut TestAppContext
     assert_eq!(text_of(&state(&editor, cx)), Some("hello"));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn undo_of_an_empty_text_keeps_the_last_annotation(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -502,7 +518,7 @@ fn undo_of_an_empty_text_keeps_the_last_annotation(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_edit_menu_changes_the_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -520,7 +536,7 @@ fn the_edit_menu_changes_the_text(cx: &mut TestAppContext) {
 
 // Private text
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_text_recognition_reads_only_what_is_visible(cx: &mut TestAppContext) {
     let (editor, cx) = open(fixtures::annotations(), cx);
     let area = state(&editor, cx).covers().next().unwrap();
@@ -536,7 +552,7 @@ fn the_text_recognition_reads_only_what_is_visible(cx: &mut TestAppContext) {
     assert_eq!((image.width(), image.height()), (400, 200));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn private_text_gets_only_one_cover(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let areas = [
@@ -553,7 +569,7 @@ fn private_text_gets_only_one_cover(cx: &mut TestAppContext) {
     assert_eq!(add(&areas), 2);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -580,7 +596,7 @@ fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
 
 // The end of a window
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_app_asks_before_it_loses_annotations(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -604,7 +620,7 @@ fn the_app_asks_before_it_loses_annotations(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_window_without_changes_closes_immediately(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
     cx.dispatch_action(CloseWindow);
@@ -612,7 +628,7 @@ fn a_window_without_changes_closes_immediately(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn two_saves_create_one_file(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-saves", std::process::id()));
     let (_, cx) = open(State::default(), cx);
@@ -629,12 +645,10 @@ fn two_saves_create_one_file(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_command_closes_the_settings(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
-    let preferences = cx.cx.open_window(WINDOW, Preferences::new);
-    let preferences = VisualTestContext::from_window(preferences.into(), &cx.cx).into_mut();
-    preferences.run_until_parked();
+    let (_, preferences) = open_view(WINDOW, &mut cx.cx, Preferences::new);
     preferences.dispatch_action(CloseWindow);
     preferences.run_until_parked();
     assert_eq!(preferences.windows().len(), 1, "the editor stays open");
@@ -655,7 +669,7 @@ fn open_settings(
 }
 
 fn open_settings_with_size(
-    size: gpui::Size<Pixels>,
+    size: gpui_kit::Size<Pixels>,
     item: FakeLoginItem,
     cx: &mut TestAppContext,
 ) -> (
@@ -664,9 +678,7 @@ fn open_settings_with_size(
     &mut VisualTestContext,
 ) {
     cx.update(init);
-    let window = cx.open_window(size, Preferences::new);
-    let preferences = window.root(cx).unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let (preferences, cx) = open_view(size, cx, Preferences::new);
     let item = Rc::new(item);
     preferences.update(cx, |preferences, cx| {
         preferences.login_item = item.clone();
@@ -676,82 +688,218 @@ fn open_settings_with_size(
     (item, preferences, cx)
 }
 
-/// Clicks one of the two options of the login item.
-fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    // "On" is the first option, and "Off" is the last one.
-    let x = if is_enabled {
-        options.left() + px(12.)
-    } else {
-        options.right() - px(12.)
-    };
-    cx.simulate_click(point(x, options.center().y), Modifiers::default());
+/// Clicks the switch of the login item, which is on the first page.
+fn click_login_item(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within(LOGIN_ITEM_NAME).click("check", cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Selects a page of the settings.
+fn show_page(page: usize, preferences: &Entity<Preferences>, cx: &mut VisualTestContext) {
+    preferences.update(cx, |preferences, cx| preferences.select_page(page, cx));
+    cx.run_until_parked();
 }
 
 fn login_status(preferences: &Entity<Preferences>, cx: &VisualTestContext) -> LoginItemStatus {
     preferences.read_with(cx, |preferences, _| preferences.login_status)
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     let (item, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
 
-    // A click on the selected option changes nothing.
-    click_login_item(false, cx);
-    click_login_item(true, cx);
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
-
-    click_login_item(false, cx);
+    click_login_item(cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
     assert_eq!(*item.calls.borrow(), ["add", "remove"]);
 }
 
-/// The settings on a display that is too small for the whole content.
-const SMALL_SETTINGS: gpui::Size<Pixels> = size(px(520.), px(400.));
-
-#[gpui::test]
-fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn every_page_of_the_settings_fits_the_window(cx: &mut TestAppContext) {
     let item = FakeLoginItem::default();
-    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    assert!(options.top() > SMALL_SETTINGS.height);
-
-    cx.simulate_event(ScrollEvent {
-        position: point(px(100.), px(100.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-1_000.))),
-        ..ScrollEvent::default()
+    let (_, preferences, cx) = open_settings_with_size(preferences::SIZE, item, cx);
+    cx.update(|_, cx| {
+        let words = (0..30).map(|number| format!("Private word {number}\n"));
+        let words = PrivateWords::from_lines(&words.collect::<String>());
+        cx.global_mut::<Settings>().private_words = words;
     });
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    assert!(options.bottom() < SMALL_SETTINGS.height);
-    click_login_item(true, cx);
-    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    // The bar with the version is below the page.
+    let height = preferences::SIZE.height - px(24.);
+    for (page, control) in ["check", "check", CaptureKind::Scroll.label(), "All pixels"]
+        .into_iter()
+        .enumerate()
+    {
+        show_page(page, &preferences, cx);
+        let bounds = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(control).bounds()
+        });
+        assert!(bounds.bottom() < height, "{control}");
+        assert!(bounds.right() < preferences::SIZE.width, "{control}");
+    }
+    show_page(4, &preferences, cx);
+    let words = cx.debug_bounds("private-words").unwrap();
+    assert!(words.bottom() < height);
 }
 
-#[gpui::test]
-fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppContext) {
-    let item = FakeLoginItem::default();
-    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
-    let top = |cx: &mut VisualTestContext| cx.debug_bounds(LOGIN_ITEM_NAME).unwrap().top();
-    assert!(top(cx) > SMALL_SETTINGS.height);
-    // Only an active window reports a movement of the focus.
-    cx.update(|window, _| window.activate_window());
+#[gpui_kit::test]
+fn the_keyboard_changes_the_settings(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    focus_control("check", cx);
+    press("space", cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+
+    // The arrow keys select the next option of a group.
+    show_page(3, &preferences, cx);
+    let format = |cx: &VisualTestContext| cx.read_global(|settings: &Settings, _| settings.format);
+    assert_eq!(format(cx), FileFormat::Png);
+    focus_control("PNG", cx);
+    press("right", cx);
+    assert_eq!(format(cx), FileFormat::Jpeg);
+    press("right", cx);
+    assert_eq!(format(cx), FileFormat::Heic);
+    press("left", cx);
+    assert_eq!(format(cx), FileFormat::Jpeg);
+}
+
+#[gpui_kit::test]
+fn a_shortcut_waits_for_the_keys(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(2, &preferences, cx);
+    let label = CaptureKind::Area.label();
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let name = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(label).label().map(str::to_owned)
+        })
+    };
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let first = shortcut(cx);
+    assert!(first.is_some());
+    click(label, cx);
+    assert_eq!(name(cx), Some(format!("{label}: Press the keys")));
+    press("escape", cx);
+    assert_eq!(shortcut(cx), first);
+    click(label, cx);
+    press("backspace", cx);
+    assert_eq!(shortcut(cx), None);
+    assert_eq!(name(cx), Some(format!("{label}: None")));
+}
+
+/// Returns whether the button that removes the login item is visible.
+fn can_remove_login_item(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.try_find("remove-login-item").is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn a_button_removes_a_blocked_login_item(cx: &mut TestAppContext) {
+    let (item, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::Blocked), cx);
+    assert!(can_remove_login_item(cx));
+    click("remove-login-item", cx);
+    assert_eq!(*item.calls.borrow(), ["remove"]);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+    assert!(!can_remove_login_item(cx));
+
+    click_login_item(cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    assert!(!can_remove_login_item(cx));
+}
+
+#[gpui_kit::test]
+fn the_window_keeps_its_keys_without_the_remove_button(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::Blocked), cx);
+    focus_control("remove-login-item", cx);
+    press("space", cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
+    assert!(!can_remove_login_item(cx));
+    cx.simulate_keystrokes("cmd-w");
     cx.run_until_parked();
-
-    // The options of the login item are the last controls.
-    cx.simulate_keystrokes("shift-tab shift-tab");
-    assert!(top(cx) < SMALL_SETTINGS.height);
-    cx.simulate_keystrokes("space");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("space").unwrap(),
-    });
-    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
-    // The first control follows the last one.
-    cx.simulate_keystrokes("tab tab");
-    assert!(top(cx) > SMALL_SETTINGS.height);
+    assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
+fn a_blocked_login_item_stays_if_macos_refuses_the_change(cx: &mut TestAppContext) {
+    let item = FakeLoginItem {
+        error: Some("Operation not permitted"),
+        ..FakeLoginItem::new(LoginItemStatus::Blocked)
+    };
+    let (_, preferences, cx) = open_settings(item, cx);
+    click("remove-login-item", cx);
+    let error = preferences.read_with(cx, |preferences, _| preferences.login_error.clone());
+    assert!(error.is_some());
+    assert!(can_remove_login_item(cx), "the user can try again");
+}
+
+/// Clicks the name of a page in the list on the left side.
+fn click_page(page: usize, cx: &mut VisualTestContext) {
+    const FIRST: f32 = 30.;
+    const HEIGHT: f32 = 32.;
+    let position = point(px(60.), px(FIRST + HEIGHT * page as f32));
+    cx.simulate_click(position, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn another_page_ends_the_recording_of_a_shortcut(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let recording =
+        |cx: &VisualTestContext| preferences.read_with(cx, |preferences, _| preferences.recording);
+    let text = |cx: &VisualTestContext| {
+        preferences.read_with(cx, |preferences, cx| {
+            preferences.word_field.read(cx).value().to_string()
+        })
+    };
+    let first = shortcut(cx);
+    assert!(first.is_some());
+    click_page(2, cx);
+    click(CaptureKind::Area.label(), cx);
+    assert_eq!(recording(cx), Some(CaptureKind::Area));
+    click_page(4, cx);
+    click_word_field(cx);
+    cx.simulate_input("ab");
+    assert_eq!(text(cx), "ab");
+    press("backspace", cx);
+    assert_eq!(text(cx), "a");
+    assert_eq!(recording(cx), None);
+    assert_eq!(shortcut(cx), first);
+}
+
+#[gpui_kit::test]
+fn a_closed_window_ends_the_recording_of_a_shortcut(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let first = shortcut(cx);
+    click_page(2, cx);
+    click(CaptureKind::Area.label(), cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+    // The view enables the shortcuts again when the app releases it.
+    let view = preferences.downgrade();
+    drop(preferences);
+    cx.run_until_parked();
+    assert!(view.upgrade().is_none());
+    assert_eq!(shortcut(cx), first);
+}
+
+#[gpui_kit::test]
 fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
     let item = FakeLoginItem {
         error: Some("Operation not permitted"),
@@ -762,7 +910,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
         preferences.read_with(cx, |preferences, _| preferences.login_error.clone())
     };
 
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(
         error(cx).as_deref(),
         Some("the login item did not change: Operation not permitted")
@@ -770,11 +918,14 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
 
     // The next change that succeeds removes the text.
-    click_login_item(false, cx);
+    preferences.update(cx, |preferences, _| {
+        preferences.login_item = Rc::new(FakeLoginItem::default());
+    });
+    click_login_item(cx);
     assert_eq!(error(cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     let (item, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::On), cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
@@ -785,11 +936,11 @@ fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Blocked);
 
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(*item.calls.borrow(), ["show_system_settings"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-plan", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -811,7 +962,7 @@ fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-clean", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -855,7 +1006,7 @@ fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut Test
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-edge", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -885,7 +1036,7 @@ fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
 
 // Tools
 
-#[gpui::test]
+#[gpui_kit::test]
 fn another_tool_does_not_change_the_last_shape(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -893,7 +1044,7 @@ fn another_tool_does_not_change_the_last_shape(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 1);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn an_output_contains_the_visible_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.executor().allow_parking();
@@ -905,7 +1056,7 @@ fn an_output_contains_the_visible_crop(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -917,7 +1068,7 @@ fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -932,7 +1083,7 @@ fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
     assert_eq!(before.crop, None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -943,13 +1094,316 @@ fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
     drag(cx, at(100., 50.), at(105., 54.));
     cx.simulate_keystrokes("enter");
     assert_eq!(state(&editor, cx).crop, None);
+}
+
+// The controls
+
+/// Moves the keyboard focus to a control with the Tab key.
+fn focus_control(id: &'static str, cx: &mut VisualTestContext) {
+    const MOST_CONTROLS: usize = 60;
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..MOST_CONTROLS {
+        if is_focused(id, cx) {
+            return;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    panic!("the Tab key does not reach {id}");
+}
+
+fn is_focused(id: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .is_some_and(|control| control.focused() == Some(true))
+    })
+}
+
+fn is_checked(id: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).checked() == Some(true)
+    })
+}
+
+fn click(id: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Presses and releases a key. A button reacts to the release.
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.press(key, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_return_key_on_a_button_does_not_confirm(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    focus_control("reset-crop", cx);
+    press("enter", cx);
+    assert_eq!(
+        state(&editor, cx).crop,
+        None,
+        "the button only resets the crop"
+    );
+    assert!(cx.update(|window, _| window.try_find("apply-crop").is_some()));
+
+    // The same key outside the controls confirms the crop.
+    drag(cx, at(100., 50.), at(300., 150.));
+    press("enter", cx);
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+/// Presses the button at a position and moves the pointer. The window of a test
+/// panics if a part of the interface moves it.
+fn press_and_move(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    let modifiers = Modifiers::default();
+    let end = position + point(px(5.), px(0.));
+    cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_control_does_not_move_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    // The button for undo is disabled.
+    for id in ["undo", "Orange", "Thick", "shadow", "pin", "copy", "save"] {
+        let control = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        });
+        press_and_move(control.center(), cx);
+    }
+}
+
+#[gpui_kit::test]
+#[should_panic(expected = "not implemented")]
+fn the_empty_part_of_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    press_and_move(point(px(800.), px(20.)), cx);
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_select_the_next_color(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    focus_control("Pink", cx);
+    press("right", cx);
+    press("right", cx);
+    let changed = state(&editor, cx);
+    assert_eq!(changed.annotations[0].style.color, Color::PALETTE[2]);
+    assert_eq!(changed.annotations[0].shape, drawn.annotations[0].shape);
+    assert!(is_focused("Yellow", cx));
+
+    // A click returns the keyboard focus to the image.
+    click("Blue", cx);
+    press("right", cx);
+    let moved = state(&editor, cx);
+    assert_eq!(moved.annotations[0].style.color, Color::PALETTE[4]);
+    assert_ne!(moved.annotations[0].shape, drawn.annotations[0].shape);
+}
+
+#[gpui_kit::test]
+fn one_option_stays_selected(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    assert!(is_checked("Medium", cx));
+    click("Medium", cx);
+    assert!(is_checked("Medium", cx));
+    assert_eq!(state(&editor, cx), drawn);
+
+    click("Very thick", cx);
+    assert!(is_checked("Very thick", cx));
+    assert!(!is_checked("Medium", cx));
+    let thick = state(&editor, cx);
+    assert!(thick.annotations[0].style.width > drawn.annotations[0].style.width);
+
+    // The arrow keys move the focus in the group and not the annotation.
+    focus_control("Very thick", cx);
+    press("left", cx);
+    assert!(is_focused("Thick", cx));
+    assert_eq!(state(&editor, cx), thick);
+    press("space", cx);
+    assert!(is_checked("Thick", cx));
+}
+
+/// Draws a thick blue arrow after a pink one, and selects both. The controls show
+/// the style of the first arrow.
+fn select_two_styles(cx: &mut VisualTestContext) {
+    drag(cx, at(100., 100.), at(300., 100.));
+    cx.simulate_keystrokes("escape");
+    click("Blue", cx);
+    click("Thick", cx);
+    drag(cx, at(100., 200.), at(300., 200.));
+    cx.simulate_keystrokes("v cmd-a");
+    assert!(is_checked("Pink", cx));
+    assert!(is_checked("Medium", cx));
+}
+
+/// Returns the color and the width of each annotation.
+fn styles(editor: &Entity<Editor>, cx: &VisualTestContext) -> Vec<(Color, f32)> {
+    let annotations = state(editor, cx).annotations;
+    let styles = annotations.iter().map(|annotation| annotation.style);
+    styles.map(|style| (style.color, style.width)).collect()
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_continues_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    for option in ["Pink", "Medium"] {
+        cx.simulate_keystrokes("t");
+        cx.simulate_click(at(300., 300.), Modifiers::default());
+        cx.simulate_input("ab");
+        assert!(is_checked(option, cx));
+        click(option, cx);
+        cx.simulate_input("cd");
+        let last = state(&editor, cx).annotations.last().cloned().unwrap();
+        let Shape::Text { text, .. } = &last.shape else {
+            panic!("{:?}", last.shape);
+        };
+        assert_eq!(text, "abcd", "{option}");
+        cx.simulate_keystrokes("escape backspace");
+        assert_eq!(state(&editor, cx), State::default());
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_changes_the_whole_selection(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    select_two_styles(cx);
+    let [first, second] = styles(&editor, cx)[..] else {
+        panic!("two arrows");
+    };
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    click("Pink", cx);
+    assert_eq!(styles(&editor, cx), [first, (first.0, second.1)]);
+    click("Medium", cx);
+    assert_eq!(styles(&editor, cx), [first, first]);
+    assert!(is_checked("Pink", cx));
+    assert!(is_checked("Medium", cx));
+
+    // Each click is one step.
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(styles(&editor, cx), [first, second]);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_applies_the_selected_option(cx: &mut TestAppContext) {
+    for key in ["space", "enter"] {
+        let (editor, cx) = open(State::default(), cx);
+        select_two_styles(cx);
+        let first = styles(&editor, cx)[0];
+        for option in ["Pink", "Medium"] {
+            focus_control(option, cx);
+            press(key, cx);
+            assert!(is_focused(option, cx), "{option} {key}");
+            assert!(is_checked(option, cx), "{option} {key}");
+        }
+        assert_eq!(styles(&editor, cx), [first, first], "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_returns_the_focus(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    for option in ["Pink", "Medium"] {
+        let before = state(&editor, cx);
+        click(option, cx);
+        press("right", cx);
+        let after = state(&editor, cx);
+        assert_ne!(after.annotations[0].shape, before.annotations[0].shape);
+        assert_eq!(after.annotations[0].style, before.annotations[0].style);
+    }
+
+    cx.simulate_keystrokes("escape b");
+    click("Sunrise", cx);
+    let before = state(&editor, cx).backdrop;
+    for option in ["Sunrise", "M"] {
+        click(option, cx);
+        press("right", cx);
+        assert!(!is_focused(option, cx), "{option}");
+        assert_eq!(state(&editor, cx).backdrop, before, "{option}");
+    }
+
+    for (tool, options) in [
+        ("s", &["Correct", "Wrong", "Attention"][..]),
+        ("x", &["Pixelate", "Blur", "Cover"]),
+    ] {
+        press(tool, cx);
+        let option = options.iter().find(|option| is_checked(option, cx));
+        let option = option.expect("one option is selected");
+        click(option, cx);
+        assert!(is_checked(option, cx), "{option}");
+        assert!(!is_focused(option, cx), "{option}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_next_annotation_has_the_color_of_the_last_click(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 100.));
+    cx.simulate_keystrokes("escape");
+    click("Blue", cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(200., 100.), Modifiers::default());
+    assert!(is_checked("Pink", cx));
+    click("Pink", cx);
+    cx.simulate_keystrokes("a");
+    drag(cx, at(100., 300.), at(300., 300.));
+    let colors: Vec<_> = styles(&editor, cx).iter().map(|style| style.0).collect();
+    assert_eq!(colors, [Color::PALETTE[0]; 2]);
+}
+
+#[gpui_kit::test]
+fn the_tools_show_the_current_tool(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    assert!(is_checked("Arrow", cx));
+    click("Rectangle", cx);
+    assert!(is_checked("Rectangle", cx));
+    assert!(!is_checked("Arrow", cx));
+    // The click returns the keyboard focus to the image.
+    press("e", cx);
+    press("o", cx);
+    assert!(is_checked("Ellipse", cx));
+}
+
+#[gpui_kit::test]
+fn the_controls_of_a_backdrop_change_it(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    press("b", cx);
+    let backdrop = |cx: &VisualTestContext| state(&editor, cx).backdrop;
+    assert!(is_checked("no-backdrop", cx));
+    click("Sunrise", cx);
+    let first = backdrop(cx).unwrap();
+    assert!(is_checked("M", cx));
+    click("L", cx);
+    assert!(backdrop(cx).unwrap().padding > first.padding);
+    click("backdrop-shadow", cx);
+    assert!(!backdrop(cx).unwrap().shadow);
+    click("no-backdrop", cx);
+    assert_eq!(backdrop(cx), None);
 }
 
 // The private words
@@ -959,14 +1413,19 @@ fn private_words(cx: &VisualTestContext) -> Vec<String> {
     words.iter().map(str::to_owned).collect()
 }
 
-#[gpui::test]
+fn click_word_field(cx: &mut VisualTestContext) {
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+}
+
+#[gpui_kit::test]
 fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
     let note = |cx: &VisualTestContext| {
-        preferences.read_with(cx, |preferences, _| preferences.words_note.clone())
+        preferences.read_with(cx, |preferences, _| preferences.words_note())
     };
-    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
-    cx.simulate_click(field.center(), Modifiers::default());
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
     cx.simulate_input("Project Falcom");
     cx.simulate_keystrokes("backspace");
     cx.simulate_input("n");
@@ -987,19 +1446,40 @@ fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     assert_eq!(note(cx), None);
 
-    let first = cx.debug_bounds("Remove Project Falcon").unwrap();
-    cx.simulate_click(first.center(), Modifiers::default());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("private-word", 0_usize), cx);
+    });
     assert_eq!(private_words(cx), ["ＡＣＭＥ"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_field_has_one_line(cx: &mut TestAppContext) {
-    let (_, _, cx) = open_settings(FakeLoginItem::default(), cx);
-    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
-    cx.simulate_click(field.center(), Modifiers::default());
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Blue\nHeron\n".to_owned()));
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "Blue\nHeron\n".to_owned(),
+    ));
     // The menu sends the commands for annotations.
     cx.dispatch_action(Paste);
     cx.simulate_keystrokes("left shift-left cmd-x cmd-left cmd-v enter");
-    assert_eq!(private_words(cx), ["oBlue Hern"]);
+    // The line break at the end becomes a space, and the list does not contain it.
+    assert_eq!(private_words(cx), ["nBlue Hero"]);
+}
+
+#[gpui_kit::test]
+fn the_edit_menu_changes_the_field_of_the_settings(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
+    cx.simulate_input("Heron");
+    cx.dispatch_action(SelectAll);
+    cx.dispatch_action(Copy);
+    cx.dispatch_action(Delete);
+    cx.dispatch_action(Paste);
+    cx.dispatch_action(Paste);
+    cx.dispatch_action(Undo);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Heron"]);
 }

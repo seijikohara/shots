@@ -160,17 +160,19 @@ The [user guide](docs/guide.md) explains all tools, the settings, and all keyboa
 
 | State | Measurement | Value |
 | --- | --- | --- |
-| In the menu bar after the start | Memory | 20 to 23 MB |
+| In the menu bar after the start | Memory | 24 to 25 MB |
 | In the menu bar after several screenshots | Memory | 31 to 42 MB |
-| In the menu bar | CPU time in 75 s | Less than 10 ms |
+| In the menu bar | CPU time in 11 min | 0.09 s |
 | Selection of an area on three displays | Memory | 379 MB |
 | Selection of an area on three displays | Time from the shortcut to the selection on all displays | 201 to 367 ms |
 | Editor with a screenshot of 3840 × 2160 pixels | Memory | 166 MB |
+| On the disk | Size of the app | 21 MB |
 
 <details>
 <summary>Conditions of the measurement</summary>
 
-- **Build:** Release builds on December 29 and 30, 2026
+- **Build for the memory after the start, the CPU time, and the size:** A release build on December 31, 2026. The displays slept during the measurement.
+- **Builds for the other values:** Release builds on December 29 and 30, 2026. The builds did not use the components of GPUI Kit.
 - **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5
 - **Displays:** Two displays with 3840 × 2160 pixels and one display with 2560 × 1600 pixels
 - **Memory:** The physical footprint that the command `footprint` reports
