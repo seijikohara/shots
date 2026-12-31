@@ -48,17 +48,22 @@ const MIN_SAMPLES: usize = 32;
 const MAX_SAMPLE_ERROR_RATE: f32 = 0.65;
 /// The largest part of the rows with a difference at a correct position.
 ///
-/// The limit is below the values of the wrong positions. The values come from
-/// drawn pages in areas from 300 × 250 to 3,800 × 2,000 pixels:
+/// The values come from drawn pages with a width of 800 points and a scale of 1
+/// and 2. The height of the area was 250, 450, or 700 points. The wrong
+/// positions fulfill all other conditions.
 ///
 /// | Position | Content | Different rows |
 /// | --- | --- | --- |
 /// | Correct | All pages | 0 % |
-/// | Correct | A light mark below the pointer | At most 5.3 % |
-/// | Wrong | File lists, logs, and texts | At least 66.7 % |
-/// | Wrong | Tables with other numbers | At least 24.6 % |
-/// | Wrong | Cards with other titles | At least 13.8 % |
-/// | Wrong | Large posts, if a title is in the common part | At least 3.3 % |
+/// | Correct | A light mark below the pointer | At most 11.5 % |
+/// | Wrong | Articles, chats, and source code | 100 % |
+/// | Wrong | File lists, spreadsheets, tables, and logs with times | At least 46.5 % |
+/// | Wrong | Forms | At least 12.2 % |
+/// | Wrong | Large posts, if a title is in the common part | At least 5 % |
+/// | Wrong | Tables and logs in which most rows are equal | At least 0 % |
+///
+/// No limit excludes the wrong positions between equal rows. After a match
+/// between equal rows, [`Stitcher::can_miss_rows`] returns `true`.
 const MAX_DIFFERENT_ROWS: f32 = 0.02;
 /// The largest movement as a part of the height between the bars. A smaller
 /// common part can consist of content that every card contains.
@@ -1634,6 +1639,38 @@ mod tests {
         // can be missing.
         assert!(images.gaps.is_empty(), "{images:#?}");
         assert!(images.uncertain > 0, "{images:#?}");
+    }
+
+    #[test]
+    fn the_title_of_a_large_post_shows_the_position() {
+        // Each post has a title with one line and the same 24 other lines. The
+        // title has about 4 % of the rows with content.
+        const POST: usize = 25 * LINE;
+        const TALL: usize = POST * 3 / 2;
+        let mut page = Bitmap::filled(WIDTH, 8 * POST, PAPER);
+        for line in 0..8 * 25 {
+            let text = if line % 25 == 0 {
+                900 + line
+            } else {
+                line % 25
+            };
+            write(&mut page, 8, line * LINE + 2, 130, text);
+        }
+        for start in [0, 100, 200] {
+            for movement in [10, 40, 90, 150] {
+                // Except for the titles, the pictures match with a smaller distance.
+                for distance in [POST + movement, POST - movement] {
+                    let mut stitcher = Stitcher::new(part(&page, start, TALL));
+                    let step = stitcher.add(part(&page, start + distance, TALL));
+                    let is_unclear = matches!(step, Ok(Step::Unclear(_)));
+                    // A movement by at most half of the height is clear.
+                    let is_short = distance <= TALL / 2;
+                    assert_eq!(is_unclear, !is_short, "{start} {distance}: {step:?}");
+                    let image = stitcher.finish();
+                    assert_same(&image, &part(&page, start, image.height()));
+                }
+            }
+        }
     }
 
     #[test]
