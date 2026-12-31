@@ -17,6 +17,7 @@ pub mod menu_bar;
 pub mod output;
 pub mod painter;
 pub mod picture;
+pub mod scroll;
 pub mod settings;
 pub mod theme;
 pub mod ui;
@@ -33,8 +34,8 @@ use shots_macos::{
 
 use crate::{
     actions::{
-        About, CaptureArea, CaptureDisplay, CaptureLastArea, CaptureText, NewFromClipboard,
-        OpenImage, ShowSettings,
+        About, CaptureArea, CaptureDisplay, CaptureLastArea, CaptureScroll, CaptureText,
+        NewFromClipboard, OpenImage, ShowSettings,
     },
     assets::Assets,
     picture::Picture,
@@ -106,6 +107,7 @@ fn handle_commands_of_every_window(cx: &mut App) {
     cx.on_action(|_: &CaptureDisplay, cx| capture::start(CaptureKind::Display, cx));
     cx.on_action(|_: &CaptureLastArea, cx| capture::start(CaptureKind::LastArea, cx));
     cx.on_action(|_: &CaptureText, cx| capture::start(CaptureKind::Text, cx));
+    cx.on_action(|_: &CaptureScroll, cx| capture::start(CaptureKind::Scroll, cx));
     on_action_outside_capture(cx, |_: &OpenImage, cx| Editor::open_with_dialog(cx));
     on_action_outside_capture(cx, |_: &NewFromClipboard, cx| open_clipboard(cx));
     on_action_outside_capture(cx, |_: &ShowSettings, cx| preferences::show(cx));

@@ -22,6 +22,7 @@ The shortcuts work in every app:
 | **Capture display** | <kbd>⌥⇧⌘3</kbd> | The whole display with the pointer |
 | **Capture last area** | <kbd>⌥⇧⌘5</kbd> | The same area as the last time |
 | **Copy text from the screen** | <kbd>⌥⇧⌘6</kbd> | The text in the area, on the clipboard |
+| **Capture while you scroll** | None | [One tall image](#capture-a-long-page) of the content that you scroll |
 | **Capture in 5 s** | None | A countdown, then the selection of an area |
 
 ### Select an area or a window
@@ -42,6 +43,31 @@ The screen freezes during the selection, so a menu, a tooltip, or a video keeps 
 
 The loupe shows the enlarged pixels around the pointer.
 Below the loupe, you see the position or the size of the area in pixels, and the color.
+
+### Capture a long page
+
+1. Select **Capture while you scroll** in the menu of Shots.
+2. Drag over the content that scrolls. For a whole window, click the window.
+3. Scroll down slowly. A panel near the area shows the height of the image.
+4. Click **Done**, or select the command again. To discard the image, click **Cancel**.
+
+You can set a shortcut for the command in the [settings](#change-the-settings).
+
+Parts that do not move, such as a header, a footer, or a scrollbar, occur only once in the image.
+A part that covers more than a quarter of the height at an edge can leave marks. Select an area without the part.
+
+Shots stops in some situations. A message shows the reason, and you get the image up to the last clear position:
+
+| Situation | Solution |
+| --- | --- |
+| Two pictures have no common part | Scroll more slowly |
+| The content repeats exactly, such as empty rows of a table | Select a larger area that contains other content |
+| An animation or a video fills most of the area | Select an area without the animation |
+| The image has 15,000 rows or 67 million pixels | Continue with a second capture |
+| The content does not move for 60 s | Start again |
+
+- **Direction:** The image starts at the first position. If you scroll up, the image does not become longer.
+- **Windows of Shots:** The image never contains a window of Shots.
 
 ### Open an existing image
 
@@ -226,6 +252,7 @@ To use them for Shots:
 | A shortcut does nothing | Another app uses the same shortcut. Set another one in the settings. |
 | The icon is not in the menu bar | The menu bar has too little space. Close another app, or open Shots again to see the settings. |
 | A window is black in the screenshot | The app protects its content. Shots cannot change this behavior. |
+| A capture while you scroll ends early | The message contains the reason. Read [Capture a long page](#capture-a-long-page). |
 | A menu closes before the capture | Use **Capture in 5 s**, and open the menu during the countdown. |
 
 If the solution does not help, [open an issue](https://github.com/seijikohara/shots/issues).

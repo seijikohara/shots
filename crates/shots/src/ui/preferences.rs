@@ -26,7 +26,7 @@ use crate::{
     windows,
 };
 
-const SIZE: gpui::Size<gpui::Pixels> = size(px(520.), px(660.));
+const SIZE: gpui::Size<gpui::Pixels> = size(px(520.), px(694.));
 const LABEL_WIDTH: gpui::Pixels = px(176.);
 /// The name of the setting that starts the app at login.
 pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";

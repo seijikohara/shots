@@ -47,6 +47,8 @@ pub enum Purpose {
     Image,
     /// The app copies the text.
     Text,
+    /// The app takes pictures while the user scrolls.
+    Scroll,
 }
 
 /// The part of a display that the user selected. Areas are in pixels.
@@ -558,6 +560,9 @@ impl Render for Overlay {
             }
             Purpose::Text => {
                 "Drag over the text to copy it. Click for all text in a window. Esc to cancel."
+            }
+            Purpose::Scroll => {
+                "Drag over the content that scrolls. Click for a window. Esc to cancel."
             }
         };
         let viewport = window.viewport_size();

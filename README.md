@@ -23,6 +23,7 @@ Shots is a screenshot app for Macs with Apple silicon.
 It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the windows on the GPU.
 
 - **Precise capture:** The screen freezes while you select an area or a window. A loupe shows each pixel, its color, and the size of the area.
+- **Long pages:** Select an area and scroll. Shots joins the content to one tall image.
 - **Annotations:** Add arrows, lines, shapes, texts, numbered steps, stamps, highlights, and spotlights. A white border and a drop shadow keep them visible on every image. Every annotation stays editable.
 - **Safe redaction:** Cover, pixelate, or blur private parts. Copied and saved images do not contain the original pixels. Shots finds email addresses, card numbers, passwords, and your own words for you.
 - **Text recognition:** Copy text from any place on the screen, such as a video or an error dialog.
@@ -125,6 +126,7 @@ Shots runs in the menu bar. These shortcuts work in every app:
 | Capture the display with the pointer | Press <kbd>⌥⇧⌘3</kbd> |
 | Capture the same area again | Press <kbd>⌥⇧⌘5</kbd> |
 | Copy text from the screen | Press <kbd>⌥⇧⌘6</kbd>, and drag over the text |
+| Capture a long page | Select **Capture while you scroll** in the menu of Shots, drag over the page, and scroll |
 | Capture an open menu | Select **Capture in 5 s** in the menu of Shots, and open the menu |
 
 The editor opens after a capture:
@@ -168,7 +170,8 @@ The values come from release builds on December 29 and 30, 2026. These condition
 - **Pixelated text:** A program can calculate text from a pixelated or blurred area. Use **Cover** for text.
 - **Editable documents:** A `.shots` file contains the original image, also below a redaction. To share an editable document, [save a copy without the hidden content](docs/guide.md#share-an-editable-document).
 - **Protected content:** macOS hides the windows of some apps, such as video players with copy protection. Their area is black or missing.
-- **Not included:** Shots does not record video, scroll long pages, or upload images.
+- **Long pages:** You scroll the page yourself. An image has at most 15,000 rows of pixels. Shots stops early in [some situations](docs/guide.md#capture-a-long-page), such as an exact repetition of the content.
+- **Not included:** Shots does not record video or upload images.
 
 ## Prior art
 

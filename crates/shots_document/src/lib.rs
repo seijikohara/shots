@@ -30,6 +30,7 @@ mod redaction;
 mod scene;
 mod sensitive;
 mod shadow;
+mod stitch;
 mod text;
 mod tool;
 
@@ -46,5 +47,6 @@ pub use private_words::PrivateWords;
 pub use redaction::{Method, blur, pixelate};
 pub use scene::{Item, bounds, dimming, draw};
 pub use sensitive::{SensitiveKind, find_sensitive};
+pub use stitch::{Step, StitchError, Stitcher};
 pub use text::{TextLayout, TextLine, TextShaper};
 pub use tool::{Tool, ToolOptions};

@@ -1,0 +1,209 @@
+//! Joins the pictures of an area while the user scrolls its content.
+
+use std::time::Duration;
+
+use futures_channel::oneshot;
+use gpui::{BackgroundExecutor, FutureExt as _};
+use shots_document::{Step, StitchError, Stitcher};
+use shots_macos::{Capture, Error};
+
+use crate::picture::Picture;
+
+/// The time between two pictures. A user who scrolls slowly moves the content
+/// by less than half of a small area in this time.
+const INTERVAL: Duration = Duration::from_millis(100);
+/// The capture ends if the content does not move for this time. Otherwise, a
+/// forgotten capture would use the processor without an end.
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Explains why a capture ended before the command of the user.
+#[derive(Debug, thiserror::Error)]
+pub enum Reason {
+    #[error(transparent)]
+    Stitch(#[from] StitchError),
+    #[error("the content did not move for {} s", IDLE_LIMIT.as_secs())]
+    Idle,
+    #[error(transparent)]
+    Capture(#[from] Error),
+}
+
+/// The image of the scrolled content.
+#[derive(Debug)]
+pub struct Recording {
+    pub picture: Picture,
+    /// Without a reason, the user ended the capture.
+    pub reason: Option<Reason>,
+}
+
+/// Takes pictures until `end` receives a value or the image cannot become
+/// longer. `on_height` receives the current number of rows.
+///
+/// An error of the first picture is an error of the function. After a later
+/// error, the result contains the image up to this error.
+pub async fn record(
+    capture: impl AsyncFn() -> Result<Capture, Error>,
+    mut end: oneshot::Receiver<()>,
+    mut on_height: impl FnMut(usize),
+    executor: &BackgroundExecutor,
+) -> Result<Recording, Error> {
+    let first = capture().await?;
+    let scale = first.scale;
+    let mut stitcher = Stitcher::new(first.image);
+    on_height(stitcher.height());
+    let mut last_movement = executor.now();
+    let reason = loop {
+        if (&mut end).with_timeout(INTERVAL, executor).await.is_ok() {
+            break None;
+        }
+        let image = match capture().await {
+            Ok(capture) => capture.image,
+            Err(error) => break Some(error.into()),
+        };
+        let result;
+        // The comparison of large pictures takes some milliseconds.
+        (stitcher, result) = executor
+            .spawn(async move {
+                let result = stitcher.add(image);
+                (stitcher, result)
+            })
+            .await;
+        match result {
+            Ok(Step::Moved) => {
+                last_movement = executor.now();
+                on_height(stitcher.height());
+            }
+            Ok(Step::Still) if executor.now() - last_movement >= IDLE_LIMIT => {
+                break Some(Reason::Idle);
+            }
+            Ok(Step::Still) => {}
+            Err(error) => break Some(error.into()),
+        }
+    };
+    let image = executor.spawn(async move { stitcher.finish() }).await;
+    Ok(Recording {
+        picture: Picture::new(image, scale),
+        reason,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    use gpui::TestAppContext;
+    use shots_document::{Pixels as _, rect};
+
+    use super::*;
+    use crate::fixtures;
+
+    const HEIGHT: usize = 300;
+
+    /// Returns the pictures of a page at the given positions. The last position
+    /// remains.
+    fn pictures(tops: Vec<usize>) -> impl AsyncFn() -> Result<Capture, Error> {
+        let page = fixtures::screenshot();
+        let index = Cell::new(0);
+        async move || {
+            let top = tops[index.replace(index.get() + 1).min(tops.len() - 1)];
+            let area = rect(0., top as f32, page.width() as f32, HEIGHT as f32);
+            Ok(Capture {
+                image: page.cropped(area),
+                scale: page.scale(),
+            })
+        }
+    }
+
+    type Output = Rc<RefCell<Option<Result<Recording, Error>>>>;
+
+    /// Starts a capture in the background of the test.
+    fn start(
+        capture: impl AsyncFn() -> Result<Capture, Error> + 'static,
+        cx: &TestAppContext,
+    ) -> (oneshot::Sender<()>, Rc<Cell<usize>>, Output) {
+        let (end, receiver) = oneshot::channel();
+        let (height, output) = (Rc::new(Cell::new(0)), Output::default());
+        let (current, result) = (height.clone(), output.clone());
+        let executor = cx.background_executor.clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                let on_height = |height| current.set(height);
+                let recording = record(capture, receiver, on_height, &executor).await;
+                *result.borrow_mut() = Some(recording);
+            })
+            .detach();
+        cx.run_until_parked();
+        (end, height, output)
+    }
+
+    fn wait(count: u32, cx: &TestAppContext) {
+        for _ in 0..count {
+            cx.background_executor.advance_clock(INTERVAL);
+            cx.run_until_parked();
+        }
+    }
+
+    fn take(output: &Output) -> Recording {
+        output.take().expect("the capture ended").unwrap()
+    }
+
+    #[gpui::test]
+    fn the_user_ends_the_capture(cx: &mut TestAppContext) {
+        let (end, height, output) = start(pictures(vec![0, 40, 130, 200]), cx);
+        assert_eq!(height.get(), HEIGHT);
+        wait(5, cx);
+        assert_eq!(height.get(), 200 + HEIGHT);
+        assert!(output.borrow().is_none());
+        end.send(()).unwrap();
+        cx.run_until_parked();
+        let recording = take(&output);
+        assert!(recording.reason.is_none());
+        let page = fixtures::screenshot();
+        assert_eq!(recording.picture.scale(), page.scale());
+        let expected = page.cropped(rect(0., 0., page.width() as f32, (200 + HEIGHT) as f32));
+        assert!(recording.picture.bytes() == expected.bytes());
+    }
+
+    #[gpui::test]
+    fn a_fast_movement_ends_the_capture_with_the_image(cx: &mut TestAppContext) {
+        let (_end, _, output) = start(pictures(vec![0, 40, 700]), cx);
+        wait(5, cx);
+        let recording = take(&output);
+        let reason = recording.reason;
+        assert!(
+            matches!(reason, Some(Reason::Stitch(StitchError::NoOverlap))),
+            "{reason:?}"
+        );
+        assert_eq!(recording.picture.height(), 40 + HEIGHT);
+    }
+
+    #[gpui::test]
+    fn a_forgotten_capture_ends(cx: &mut TestAppContext) {
+        let (_end, _, output) = start(pictures(vec![0, 40]), cx);
+        wait(599, cx);
+        assert!(output.borrow().is_none());
+        wait(3, cx);
+        let recording = take(&output);
+        assert!(matches!(recording.reason, Some(Reason::Idle)));
+        assert_eq!(recording.picture.height(), 40 + HEIGHT);
+    }
+
+    #[gpui::test]
+    fn a_later_error_keeps_the_image(cx: &mut TestAppContext) {
+        let (pictures, count) = (pictures(vec![0, 40, 90]), Cell::new(0));
+        let capture = async move || match count.replace(count.get() + 1) {
+            0..=2 => pictures().await,
+            _ => Err(Error::NoScreenAccess),
+        };
+        let (_end, _, output) = start(capture, cx);
+        wait(4, cx);
+        let recording = take(&output);
+        assert!(matches!(recording.reason, Some(Reason::Capture(_))));
+        assert_eq!(recording.picture.height(), 90 + HEIGHT);
+
+        let (_end, _, output) = start(async || Err(Error::NoScreenAccess), cx);
+        assert!(matches!(output.take(), Some(Err(Error::NoScreenAccess))));
+    }
+}

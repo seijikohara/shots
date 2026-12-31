@@ -33,6 +33,7 @@ use shots::{
         overlay::{Overlay, Purpose},
         permission::Permission,
         preferences::Preferences,
+        scroll_panel::{self, ScrollPanel},
     },
 };
 use shots_document::{PrivateWords, State, Tool};
@@ -162,12 +163,27 @@ fn main() -> Result<()> {
             ("settings-dark", Theme::dark as fn() -> Theme),
             ("settings-light", Theme::light),
         ] {
-            output.window(name, theme, size(px(520.), px(660.)), [], |window, cx| {
+            output.window(name, theme, size(px(520.), px(694.)), [], |window, cx| {
                 let words = PrivateWords::from_lines("Project Falcon\nACME");
                 cx.global_mut::<Settings>().private_words = words;
                 Preferences::new(window, cx)
             })?;
         }
+        let pointer = [Step::Move(point(px(600.), px(400.)), None)];
+        output.window(
+            "scroll-dark",
+            Theme::dark,
+            DISPLAY_SIZE,
+            pointer,
+            |window, cx| Overlay::on_single_screen(fixtures::screen(), Purpose::Scroll, window, cx),
+        )?;
+        output.window(
+            "scroll-panel-light",
+            Theme::light,
+            scroll_panel::SIZE,
+            [],
+            |_, _| ScrollPanel::new(12_345),
+        )?;
         // The window closes immediately if the terminal can record the screen.
         let permission = size(px(460.), px(330.));
         let result = output.window(

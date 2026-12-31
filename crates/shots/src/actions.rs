@@ -42,6 +42,8 @@ actions!(
         CaptureLastArea,
         /// Copies the text in an area.
         CaptureText,
+        /// Takes a screenshot of an area while the user scrolls.
+        CaptureScroll,
         /// Opens an image or a document.
         OpenImage,
         /// Opens the image on the clipboard.
@@ -302,6 +304,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Capture Display", CaptureDisplay),
                 MenuItem::action("Capture Last Area", CaptureLastArea),
                 MenuItem::action("Copy Text from the Screen", CaptureText),
+                MenuItem::action("Capture While You Scroll", CaptureScroll),
                 MenuItem::separator(),
                 MenuItem::action("New from Clipboard", NewFromClipboard),
                 MenuItem::action("Open…", OpenImage),

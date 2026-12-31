@@ -200,10 +200,18 @@ pub enum CaptureKind {
     LastArea,
     /// The text in an area.
     Text,
+    /// An area whose content the user scrolls.
+    Scroll,
 }
 
 impl CaptureKind {
-    pub const ALL: [Self; 4] = [Self::Area, Self::Display, Self::LastArea, Self::Text];
+    pub const ALL: [Self; 5] = [
+        Self::Area,
+        Self::Display,
+        Self::LastArea,
+        Self::Text,
+        Self::Scroll,
+    ];
 
     /// Returns the name of the command.
     pub fn label(self) -> &'static str {
@@ -212,6 +220,7 @@ impl CaptureKind {
             Self::Display => "Capture display",
             Self::LastArea => "Capture last area",
             Self::Text => "Copy text from the screen",
+            Self::Scroll => "Capture while you scroll",
         }
     }
 
@@ -221,17 +230,19 @@ impl CaptureKind {
             Self::Display => "ShortcutDisplay",
             Self::LastArea => "ShortcutLastArea",
             Self::Text => "ShortcutText",
+            Self::Scroll => "ShortcutScroll",
         }
     }
 
     /// Returns the shortcut of a new installation. macOS uses the same digits
-    /// without the option key.
+    /// without the option key. Another app can already use further shortcuts.
     fn default_shortcut(self) -> &'static str {
         match self {
             Self::Area => "⌥⇧⌘4",
             Self::Display => "⌥⇧⌘3",
             Self::LastArea => "⌥⇧⌘5",
             Self::Text => "⌥⇧⌘6",
+            Self::Scroll => NO_SHORTCUT,
         }
     }
 }
@@ -422,9 +433,10 @@ mod tests {
     }
 
     #[test]
-    fn every_command_has_a_default_shortcut() {
+    fn only_the_scroll_command_has_no_default_shortcut() {
         for kind in CaptureKind::ALL {
-            assert!(parse_shortcut(kind, None).is_some(), "{kind:?}");
+            let has_shortcut = parse_shortcut(kind, None).is_some();
+            assert_eq!(has_shortcut, kind != CaptureKind::Scroll, "{kind:?}");
             assert_eq!(
                 parse_shortcut(kind, Some("damaged")),
                 parse_shortcut(kind, None)

@@ -19,7 +19,9 @@ mod system;
 mod text;
 mod window;
 
-pub use capture::{Capture, Display, Screen, WindowInfo, capture_screens, capture_window};
+pub use capture::{
+    AreaCapture, Capture, Display, Screen, WindowInfo, capture_screens, capture_window,
+};
 pub use codec::{Encoding, decode, encode, encode_pdf};
 pub use defaults::{read_text, write_text};
 pub use error::Error;

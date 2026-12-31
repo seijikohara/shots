@@ -43,11 +43,26 @@ pub fn show(message: impl Into<SharedString>, cx: &mut App) {
     open(message.into(), None, DURATION, cx);
 }
 
-/// Shows that the app wrote a file.
-pub fn show_file(file: PathBuf, cx: &mut App) {
+/// Shows a message, and a warning after it.
+pub fn show_with_warning(message: &str, warning: Option<&str>, cx: &mut App) {
+    let (message, duration) = add_warning(message, warning);
+    open(message, None, duration, cx);
+}
+
+/// Shows that the app wrote a file, and a warning after it.
+pub fn show_file(file: PathBuf, warning: Option<&str>, cx: &mut App) {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let message = format!("Saved {name}. Click to show it in the Finder");
-    open(message.into(), Some(file), DURATION, cx);
+    let (message, duration) = add_warning(&message, warning);
+    open(message, Some(file), duration, cx);
+}
+
+/// Returns the whole text and its duration.
+fn add_warning(message: &str, warning: Option<&str>) -> (SharedString, Duration) {
+    match warning {
+        Some(warning) => (format!("{message}. {warning}").into(), ERROR_DURATION),
+        None => (message.to_owned().into(), DURATION),
+    }
 }
 
 /// Shows why a command failed.

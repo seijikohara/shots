@@ -26,9 +26,9 @@ Turn on the terminal app under **Screen & System Audio Recording**, and restart 
 
 | Path | Content |
 | --- | --- |
-| `crates/shots_document` | The model of an annotated screenshot: geometry, annotations, history, drawing instructions, redaction, and the `.shots` format. It contains no `unsafe` code and does not depend on macOS or GPUI. |
+| `crates/shots_document` | The model of an annotated screenshot: geometry, annotations, history, drawing instructions, redaction, the joining of scrolled pictures, and the `.shots` format. It contains no `unsafe` code and does not depend on macOS or GPUI. |
 | `crates/shots_macos` | All calls to macOS: capture, permission, shortcuts, menu bar, image files, text outlines, and text recognition. All `unsafe` code is in this crate. It does not depend on GPUI. |
-| `crates/shots` | The app: selection, editor, pinned images, and settings |
+| `crates/shots` | The app: selection, scroll capture, editor, pinned images, and settings |
 | `script/bundle` | Creates and signs the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
 | `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
