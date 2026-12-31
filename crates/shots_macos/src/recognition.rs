@@ -8,7 +8,9 @@ use objc2_vision::{
     VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRequest,
     VNRequestTextRecognitionLevel,
 };
-use shots_document::{Bitmap, Pixels as _, Rect, SensitiveKind, find_sensitive, rect};
+use shots_document::{
+    Bitmap, Pixels as _, PrivateWords, Rect, SensitiveKind, find_sensitive, rect,
+};
 
 use crate::{
     Error,
@@ -51,19 +53,22 @@ pub fn recognize_text(image: Arc<Bitmap>) -> Result<Vec<TextLine>, Error> {
     Ok(lines)
 }
 
-/// Returns the areas of the private information in an image.
+/// Returns the areas of the private information and of `words` in an image.
 ///
 /// The function needs up to some seconds. Do not call it on the main thread.
 ///
 /// # Errors
 ///
 /// Returns an error if Vision cannot read the image.
-pub fn find_private_areas(image: Arc<Bitmap>) -> Result<Vec<(Rect, SensitiveKind)>, Error> {
+pub fn find_private_areas(
+    image: Arc<Bitmap>,
+    words: &PrivateWords,
+) -> Result<Vec<(Rect, SensitiveKind)>, Error> {
     let area = image.area();
     let mut found = Vec::new();
     for text in recognize(image)? {
         let content = text.string().to_string();
-        for (range, kind) in find_sensitive(&content) {
+        for (range, kind) in find_sensitive(&content, words) {
             // Vision counts in UTF-16 units.
             let start = content[..range.start].encode_utf16().count();
             let length = content[range].encode_utf16().count();
@@ -188,13 +193,24 @@ mod tests {
     #[test]
     fn finds_the_position_of_private_information() {
         let image = picture(&[("Contact: jane.doe@example.com today", 20., 100.)]);
-        let found = find_private_areas(image).unwrap();
+        let found = find_private_areas(image, &PrivateWords::default()).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         let (area, kind) = found[0];
         assert_eq!(kind, SensitiveKind::Email);
         // The label and the last word stay visible.
         assert!(area.left() > 120. && area.right() < 620., "{area:?}");
         assert!(area.contains(point(350., 120.)), "{area:?}");
+    }
+
+    #[test]
+    fn finds_the_position_of_the_words_of_the_user() {
+        let image = picture(&[("Contract with ACME for 2027", 20., 100.)]);
+        let words = PrivateWords::from_lines("acme");
+        let found = find_private_areas(image, &words).unwrap();
+        let [(area, SensitiveKind::PrivateWord)] = found.as_slice() else {
+            panic!("the image contains one word of the list: {found:?}");
+        };
+        assert!(area.left() > 180. && area.right() < 360., "{area:?}");
     }
 
     #[test]

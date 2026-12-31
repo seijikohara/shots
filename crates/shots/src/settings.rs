@@ -3,10 +3,13 @@
 use std::{path::PathBuf, time::Duration};
 
 use gpui::{App, Global};
+use shots_document::PrivateWords;
 use shots_macos::{Encoding, Shortcut, read_text, write_text};
 
 /// The name of the save folder in the user defaults.
 const FOLDER_KEY: &str = "SaveFolder";
+/// The name of the private words in the user defaults.
+const PRIVATE_WORDS_KEY: &str = "PrivateWords";
 /// The text for a command without a shortcut.
 const NO_SHORTCUT: &str = "None";
 
@@ -243,6 +246,8 @@ pub struct Settings {
     pub sound: CaptureSound,
     /// The folder for saved files, or `None` for the desktop.
     pub folder: Option<PathBuf>,
+    /// The words that the search for private text also covers.
+    pub private_words: PrivateWords,
     shortcuts: [Option<Shortcut>; CaptureKind::ALL.len()],
 }
 
@@ -251,15 +256,22 @@ impl Global for Settings {}
 impl Settings {
     /// Reads the settings from the user defaults of macOS.
     pub fn load() -> Self {
+        Self::read_from(read_text)
+    }
+
+    fn read_from(read_text: impl Fn(&str) -> Option<String>) -> Self {
         Self {
-            after_capture: read(),
-            format: read(),
-            resolution: read(),
-            delay: read(),
-            sound: read(),
+            after_capture: read(&read_text),
+            format: read(&read_text),
+            resolution: read(&read_text),
+            delay: read(&read_text),
+            sound: read(&read_text),
             folder: read_text(FOLDER_KEY)
                 .filter(|folder| !folder.is_empty())
                 .map(PathBuf::from),
+            private_words: PrivateWords::from_lines(
+                &read_text(PRIVATE_WORDS_KEY).unwrap_or_default(),
+            ),
             shortcuts: CaptureKind::ALL
                 .map(|kind| parse_shortcut(kind, read_text(kind.key()).as_deref())),
         }
@@ -274,18 +286,19 @@ impl Settings {
         }
     }
 
-    /// Writes the settings to the user defaults of macOS.
-    fn save(&self) {
-        write(self.after_capture);
-        write(self.format);
-        write(self.resolution);
-        write(self.delay);
-        write(self.sound);
+    /// Writes each setting with its name.
+    fn write_to(&self, write_text: impl Fn(&str, &str)) {
+        write(self.after_capture, &write_text);
+        write(self.format, &write_text);
+        write(self.resolution, &write_text);
+        write(self.delay, &write_text);
+        write(self.sound, &write_text);
         let folder = self
             .folder
             .as_deref()
             .map(|folder| folder.to_string_lossy());
         write_text(FOLDER_KEY, &folder.unwrap_or_default());
+        write_text(PRIVATE_WORDS_KEY, &self.private_words.to_lines());
         for kind in CaptureKind::ALL {
             let shortcut = self.shortcut(kind);
             let text = shortcut.map_or_else(|| NO_SHORTCUT.to_owned(), |value| value.to_string());
@@ -325,12 +338,19 @@ impl Settings {
     }
 }
 
+/// The function that saves a setting. Without the global value, the settings
+/// belong to the user defaults of macOS. Tests must not change them.
+pub struct Storage(pub fn(&str, &str));
+
+impl Global for Storage {}
+
 /// Changes the settings and saves them.
 pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
     change(&mut settings);
     if settings != *cx.global::<Settings>() {
-        settings.save();
+        let write_text = cx.try_global::<Storage>().map_or(write_text as _, |s| s.0);
+        settings.write_to(write_text);
         cx.set_global(settings);
     }
 }
@@ -344,17 +364,36 @@ fn parse_shortcut(kind: CaptureKind, text: Option<&str>) -> Option<Shortcut> {
     }
 }
 
-fn read<T: Choice>() -> T {
+fn read<T: Choice>(read_text: impl Fn(&str) -> Option<String>) -> T {
     T::from_label(read_text(T::KEY).as_deref())
 }
 
-fn write<T: Choice>(choice: T) {
+fn write<T: Choice>(choice: T, write_text: impl Fn(&str, &str)) {
     write_text(T::KEY, choice.label());
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, collections::HashMap};
+
     use super::*;
+
+    #[test]
+    fn the_settings_survive_a_restart() {
+        let mut settings = Settings::with_default_shortcuts();
+        settings.format = FileFormat::Heic;
+        settings.folder = Some(PathBuf::from("/tmp/a b"));
+        settings.private_words = PrivateWords::from_lines("Project Falcon\nアクメ");
+        settings.set_shortcut(CaptureKind::Text, None);
+        let storage = RefCell::new(HashMap::new());
+        settings.write_to(|key, text| {
+            storage.borrow_mut().insert(key.to_owned(), text.to_owned());
+        });
+        let read = Settings::read_from(|key| storage.borrow().get(key).cloned());
+        assert_eq!(read, settings);
+        let new = Settings::read_from(|_| None);
+        assert_eq!(new, Settings::with_default_shortcuts());
+    }
 
     fn labels_are_unique<T: Choice + std::fmt::Debug>() {
         for &choice in T::ALL {

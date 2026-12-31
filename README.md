@@ -24,7 +24,7 @@ It is a native app, written in Rust. [GPUI](https://gpui.rs) draws the windows o
 
 - **Precise capture:** The screen freezes while you select an area or a window. A loupe shows each pixel, its color, and the size of the area.
 - **Annotations:** Add arrows, lines, shapes, texts, numbered steps, stamps, highlights, and spotlights. A white border and a drop shadow keep them visible on every image. Every annotation stays editable.
-- **Safe redaction:** Cover, pixelate, or blur private parts. Copied and saved images do not contain the original pixels. Shots finds email addresses, card numbers, and passwords for you.
+- **Safe redaction:** Cover, pixelate, or blur private parts. Copied and saved images do not contain the original pixels. Shots finds email addresses, card numbers, passwords, and your own words for you.
 - **Text recognition:** Copy text from any place on the screen, such as a video or an error dialog.
 - **Backdrops:** Put the screenshot on a gradient with space, round corners, and a shadow.
 - **Fast output:** Copy the image, save it, drag it to another app, or pin it above all windows.
@@ -164,7 +164,7 @@ The values come from release builds on December 29 and 30, 2026. These condition
 
 ## Limits
 
-- **Detection of private text:** Text recognition can miss a word, and Shots knows only some types of private text. Check the image before you share it.
+- **Detection of private text:** Text recognition can miss a word. Shots finds only [some types of text](docs/guide.md#hide-private-information) and your own words. Check the image before you share it.
 - **Pixelated text:** A program can calculate text from a pixelated or blurred area. Use **Cover** for text.
 - **Editable documents:** A `.shots` file contains the original image, also below a redaction. Share an image file instead.
 - **Protected content:** macOS hides the windows of some apps, such as video players with copy protection. Their area is black or missing.

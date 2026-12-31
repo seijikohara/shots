@@ -15,11 +15,11 @@ use crate::{
     fixtures,
     login_item::fake::FakeLoginItem,
     output::Job,
-    settings::{FileFormat, Resolution, Settings},
+    settings::{FileFormat, Resolution, Settings, Storage},
     theme::Theme,
     ui::{
         editor::Editor,
-        preferences::{LOGIN_ITEM_NAME, Preferences},
+        preferences::{LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
 };
 
@@ -37,6 +37,7 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 fn init(cx: &mut App) {
     cx.set_global(Theme::dark());
     cx.set_global(Settings::default());
+    cx.set_global(Storage(|_, _| {}));
     actions::init(cx);
 }
 
@@ -821,4 +822,56 @@ fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
     drag(cx, at(100., 50.), at(105., 54.));
     cx.simulate_keystrokes("enter");
     assert_eq!(state(&editor, cx).crop, None);
+}
+
+// The private words
+
+fn private_words(cx: &VisualTestContext) -> Vec<String> {
+    let words = cx.read_global(|settings: &Settings, _| settings.private_words.clone());
+    words.iter().map(str::to_owned).collect()
+}
+
+#[gpui::test]
+fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    let note = |cx: &VisualTestContext| {
+        preferences.read_with(cx, |preferences, _| preferences.words_note.clone())
+    };
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+    cx.simulate_input("Project Falcom");
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("n");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Project Falcon"]);
+
+    // The field is empty and still has the keyboard focus.
+    cx.simulate_input("ＡＣＭＥ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Project Falcon", "ＡＣＭＥ"]);
+    assert_eq!(note(cx), None);
+
+    cx.simulate_input("acme");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx).len(), 2);
+    assert_eq!(note(cx).as_deref(), Some("The list already contains acme."));
+    // The user can correct the text.
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(note(cx), None);
+
+    let first = cx.debug_bounds("Remove Project Falcon").unwrap();
+    cx.simulate_click(first.center(), Modifiers::default());
+    assert_eq!(private_words(cx), ["ＡＣＭＥ"]);
+}
+
+#[gpui::test]
+fn a_field_has_one_line(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_settings(FakeLoginItem::default(), cx);
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Blue\nHeron\n".to_owned()));
+    // The menu sends the commands for annotations.
+    cx.dispatch_action(Paste);
+    cx.simulate_keystrokes("left shift-left cmd-x cmd-left cmd-v enter");
+    assert_eq!(private_words(cx), ["oBlue Hern"]);
 }

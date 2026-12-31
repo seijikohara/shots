@@ -35,7 +35,7 @@ use shots::{
         preferences::Preferences,
     },
 };
-use shots_document::{State, Tool};
+use shots_document::{PrivateWords, State, Tool};
 
 const EDITOR_SIZE: Size<Pixels> = size(px(1_180.), px(800.));
 const SMALL_EDITOR_SIZE: Size<Pixels> = size(px(840.), px(560.));
@@ -162,7 +162,11 @@ fn main() -> Result<()> {
             ("settings-dark", Theme::dark as fn() -> Theme),
             ("settings-light", Theme::light),
         ] {
-            output.window(name, theme, size(px(520.), px(560.)), [], Preferences::new)?;
+            output.window(name, theme, size(px(520.), px(660.)), [], |window, cx| {
+                let words = PrivateWords::from_lines("Project Falcon\nACME");
+                cx.global_mut::<Settings>().private_words = words;
+                Preferences::new(window, cx)
+            })?;
         }
         // The window closes immediately if the terminal can record the screen.
         let permission = size(px(460.), px(330.));

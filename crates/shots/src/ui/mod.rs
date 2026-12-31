@@ -8,6 +8,7 @@ pub mod permission;
 pub mod pin;
 pub mod preferences;
 pub mod text_edit;
+pub mod text_field;
 pub mod toast;
 
 #[cfg(test)]

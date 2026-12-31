@@ -126,10 +126,11 @@ To find private text automatically, press <kbd>⇧⌘X</kbd> or click **Find pri
 Shots reads the image on your Mac and covers these types of text:
 
 - Email addresses
-- Payment card numbers
+- Payment card numbers and bank account numbers (IBAN)
 - Telephone numbers
-- IP addresses
-- Passwords, keys, and tokens
+- IP addresses and MAC addresses
+- Passwords, keys, and tokens, also in a URL
+- The private words from the [settings](#change-the-settings)
 
 Text recognition can miss a word. Check the rest of the image before you share it.
 To remove a wrong redaction, select it and press <kbd>⌫</kbd>.
@@ -175,9 +176,17 @@ To open the settings, select **Settings…** in the menu of Shots or press <kbd>
 | Save to | **Desktop** | The folder for saved images |
 | File format | **PNG**, JPEG, HEIC, PDF | The format of saved and dragged images |
 | Resolution | **All pixels**, 1x | With **1x**, an image from a Retina display has half the width and half the height |
+| Private words | **No words** | [**Find private text**](#hide-private-information) also covers the words in the list. Write a word, and press <kbd>↩</kbd>. |
 | Start at login | On, **Off** | macOS starts Shots when you log in |
 
 Bold values are the defaults.
+
+The search for private words follows four rules:
+
+- **Match:** Shots ignores the difference between `ACME`, `acme`, and `ＡＣＭＥ`.
+- **Longer words:** The private word `Falcon` also covers a part of `Falconry`.
+- **Several words:** An entry can contain spaces. In the image, all its words must be on one line.
+- **Storage:** The words stay in the settings on your Mac.
 
 While **Start at login** is on, the System Settings list Shots in the login items.
 If you remove it there, the setting changes to **Off**.

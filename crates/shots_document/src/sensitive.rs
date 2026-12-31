@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+use crate::{iban::find_ibans, private_words::PrivateWords};
+
 /// The words before a secret, in lower case. A space also stands for a hyphen
 /// and for an underscore.
 const LABELS: [&str; 15] = [
@@ -73,15 +75,45 @@ pub enum SensitiveKind {
     PhoneNumber,
     /// A password, a key, or a token.
     Secret,
+    /// An international bank account number.
+    BankAccount,
+    /// The hardware address of a network device.
+    MacAddress,
+    /// The user name and the password in a URL.
+    UrlCredentials,
+    /// A JSON Web Token.
+    JsonWebToken,
+    /// A word from the list of the user.
+    PrivateWord,
 }
 
 /// Returns the private parts of a line of text as ranges of bytes. The ranges
 /// ascend and do not overlap.
-pub fn find_sensitive(text: &str) -> Vec<(Range<usize>, SensitiveKind)> {
-    let mut found = Vec::new();
+pub fn find_sensitive(
+    text: &str,
+    private_words: &PrivateWords,
+) -> Vec<(Range<usize>, SensitiveKind)> {
+    let credentials = url_credentials(text);
+    // The end of a password and the host look like an email address.
+    let is_after_password = |word: &Range<usize>| {
+        credentials
+            .iter()
+            .any(|range| word.contains(&range.end) && word.start < range.end)
+    };
+    // For equal ranges, the first type remains.
+    let mut found: Vec<(Range<usize>, SensitiveKind)> = [
+        (find_ibans(text), SensitiveKind::BankAccount),
+        (mac_addresses(text), SensitiveKind::MacAddress),
+        (credentials.clone(), SensitiveKind::UrlCredentials),
+        (json_web_tokens(text), SensitiveKind::JsonWebToken),
+        (private_words.find(text), SensitiveKind::PrivateWord),
+    ]
+    .into_iter()
+    .flat_map(|(ranges, kind)| ranges.into_iter().map(move |range| (range, kind)))
+    .collect();
     for word in words(text) {
         let content = &text[word.clone()];
-        let kind = if is_email(content) {
+        let kind = if is_email(content) && !is_after_password(&word) {
             SensitiveKind::Email
         } else if content.parse::<std::net::Ipv4Addr>().is_ok() {
             SensitiveKind::IpAddress
@@ -169,6 +201,106 @@ fn is_key(word: &str) -> bool {
         && has(u8::is_ascii_uppercase)
         && has(u8::is_ascii_lowercase)
         && word.bytes().filter(u8::is_ascii_digit).count() >= 3
+}
+
+/// Returns the user names and the passwords in URLs, for example `jane:pass` in
+/// `https://jane:pass@example.com`.
+fn url_credentials(text: &str) -> Vec<Range<usize>> {
+    const SCHEME_END: &str = "://";
+    const URL_ENDS: &[char] = &['"', '\'', '`', '<', '>', '、', '。', '」'];
+    const HOST_ENDS: [char; 3] = ['/', '?', '#'];
+    text.match_indices(SCHEME_END)
+        .filter_map(|(index, _)| {
+            let start = index + SCHEME_END.len();
+            let url = text[start..]
+                .split(|character: char| character.is_whitespace() || URL_ENDS.contains(&character))
+                .next()?;
+            let host = url.split(HOST_ENDS).next()?;
+            let (_, password) = host.split_once(':')?;
+            // Without `@`, a number is a port. Other characters belong to a
+            // password with a character such as `/`.
+            let is_port = password.bytes().all(|byte| byte.is_ascii_digit());
+            let length = match host.rfind('@') {
+                Some(length) => length,
+                None if is_port || host.starts_with('[') => return None,
+                None => url.rfind('@')?,
+            };
+            let has_password = length > host.find(':')? + 1;
+            has_password.then_some(start..start + length)
+        })
+        .collect()
+}
+
+/// Returns the hardware addresses, for example `00:1A:2B:3C:4D:5E`,
+/// `00-1A-2B-3C-4D-5E`, and `001A.2B3C.4D5E`.
+fn mac_addresses(text: &str) -> Vec<Range<usize>> {
+    /// The separator, the length of a group, and the number of groups.
+    const FORMS: [(&str, usize, usize); 3] = [(":", 2, 6), ("-", 2, 6), (".", 4, 3)];
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let groups: Vec<Range<usize>> = text
+        .split(|character| !is_word(character))
+        .filter(|group| !group.is_empty())
+        .map(|group| {
+            // `group` is a part of `text`, so the difference is its position.
+            let start = group.as_ptr().addr() - text.as_ptr().addr();
+            start..start + group.len()
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (separator, length, count) in FORMS {
+        let is_group = |group: &Range<usize>| {
+            group.len() == length && text[group.clone()].bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        let runs = groups
+            .chunk_by(|a, b| is_group(a) && is_group(b) && text[a.end..b.start] == *separator);
+        // A longer run is a fingerprint.
+        for run in runs.filter(|run| run.len() == count) {
+            let range = run[0].start..run[count - 1].end;
+            // A date with a time can have the same form without a letter.
+            let has_letter = text[range.clone()].contains(|c: char| c.is_ascii_alphabetic());
+            if has_letter || separator == ":" {
+                found.push(range);
+            }
+        }
+    }
+    found
+}
+
+/// Returns the JSON Web Tokens. The recognition can add a space next to a
+/// period, so the parts of a token are not always one word.
+fn json_web_tokens(text: &str) -> Vec<Range<usize>> {
+    /// The start of a JSON object in the Base64 encoding.
+    const OBJECT: &str = "eyJ";
+    let is_part = |character: char| character.is_ascii_alphanumeric() || "_-".contains(character);
+    let part_end = |start: usize| {
+        let length = text[start..].find(|c| !is_part(c));
+        let end = length.map_or(text.len(), |length| start + length);
+        (end - start >= MIN_KNOWN_KEY_LENGTH).then_some(end)
+    };
+    let next_part = |end: usize| {
+        let rest = &text[end..];
+        let rest = rest.strip_prefix(' ').unwrap_or(rest).strip_prefix('.')?;
+        let rest = rest.strip_prefix(' ').unwrap_or(rest);
+        Some(text.len() - rest.len())
+    };
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for (start, _) in text.match_indices(OBJECT) {
+        let is_inside_word = text[..start].ends_with(is_part);
+        let is_inside_token = found.last().is_some_and(|last| start < last.end);
+        if is_inside_word || is_inside_token {
+            continue;
+        }
+        let payload_end = part_end(start)
+            .and_then(next_part)
+            .filter(|&payload| text[payload..].starts_with(OBJECT))
+            .and_then(part_end);
+        if let Some(payload_end) = payload_end {
+            // A token without a signature is also valid.
+            let signature_end = next_part(payload_end).and_then(part_end);
+            found.push(start..signature_end.unwrap_or(payload_end));
+        }
+    }
+    found
 }
 
 /// Returns the values after labels such as `password:`.
@@ -360,12 +492,12 @@ mod tests {
 
     #[test]
     fn overlapping_parts_become_one() {
-        let found = find_sensitive("token: #4111 1111 1111 1111");
+        let found = find_sensitive("token: #4111 1111 1111 1111", &PrivateWords::default());
         assert_eq!(found, [(7..27, SensitiveKind::Secret)]);
     }
 
     fn found(text: &str) -> Vec<(&str, SensitiveKind)> {
-        find_sensitive(text)
+        find_sensitive(text, &PrivateWords::default())
             .into_iter()
             .map(|(range, kind)| (&text[range], kind))
             .collect()
@@ -567,9 +699,132 @@ mod tests {
     }
 
     #[test]
+    fn finds_bank_accounts() {
+        let kind = SensitiveKind::BankAccount;
+        for iban in ["DE89 3704 0044 0532 0130 00", "GB29NWBK60161331926819"] {
+            // The digits alone can look like a card or a telephone number.
+            let text = format!("IBAN: {iban} (Jane)");
+            assert_eq!(found(&text), [(iban, kind)]);
+        }
+    }
+
+    #[test]
+    fn finds_hardware_addresses() {
+        let kind = SensitiveKind::MacAddress;
+        for address in [
+            "00:1A:2B:3C:4D:5E",
+            "00-1a-2b-3c-4d-5e",
+            "001A.2B3C.4D5E",
+            "00:11:22:33:44:55",
+        ] {
+            for text in [
+                format!("ether {address} media"),
+                format!("MAC:{address}"),
+                format!("アドレス{address}、"),
+            ] {
+                assert_eq!(found(&text), [(address, kind)], "{text}");
+            }
+        }
+        for text in [
+            "10:30:15",
+            "26-12-28-10-30-ab-cd",
+            "MD5 16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48",
+            "fe80:0000:1c2d:3e4f",
+            "2026.1228.1030",
+            "1A:2B:3C:4D:5E",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_credentials_in_urls() {
+        let kind = SensitiveKind::UrlCredentials;
+        for (text, expected) in [
+            ("https://jane:s3cret@example.com/a", "jane:s3cret"),
+            ("DB=postgres://app:p@ss@db.example.com:5432/x", "app:p@ss"),
+            ("redis://:hunter2@localhost:6379/0", ":hunter2"),
+            ("mysql://app:a/b#c@localhost", "app:a/b#c"),
+            ("「ftp://jane:pass@example.com」", "jane:pass"),
+        ] {
+            assert_eq!(found(text), [(expected, kind)], "{text}");
+        }
+        for text in [
+            "https://example.com:8080/@scope/package",
+            "http://localhost:3000/a:b@c",
+            "http://[::1]:3000/@vite/client",
+            "ssh://git@localhost/repository",
+            "https://jane:@localhost",
+            "https://example.com/?time=10:30",
+            "://",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_json_web_tokens() {
+        let kind = SensitiveKind::JsonWebToken;
+        // The parts are separate, so secret scanners ignore this file.
+        let header = format!("eyJ{}", "hbGciOiJIUzI1NiJ9");
+        let payload = format!("eyJ{}", "zdWIiOiIxMjM0NTY3ODkwIn0");
+        let signature = "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P";
+        for token in [
+            format!("{header}.{payload}.{signature}"),
+            // The recognition added spaces.
+            format!("{header}. {payload} .{signature}"),
+            format!("{header}.{payload}"),
+        ] {
+            let text = format!("Authorization: Bearer {token} HTTP");
+            assert_eq!(found(&text), [(token.as_str(), kind)]);
+        }
+        for text in ["eyJ", "eyJhbG.eyJzdWI", "Say heyJude to eyJ."] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_the_words_of_the_user() {
+        let words = PrivateWords::from_lines("Falcon\n株式会社アクメ");
+        let text = "ＦＡＬＣＯＮ for 株式会社ｱｸﾒ, jane@falcon.example.com";
+        let found: Vec<(&str, SensitiveKind)> = find_sensitive(text, &words)
+            .into_iter()
+            .map(|(range, kind)| (&text[range], kind))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("ＦＡＬＣＯＮ", SensitiveKind::PrivateWord),
+                ("株式会社ｱｸﾒ", SensitiveKind::PrivateWord),
+                ("jane@falcon.example.com", SensitiveKind::Email),
+            ]
+        );
+    }
+
+    #[test]
+    fn ordinary_text_is_not_private() {
+        for text in [
+            "The meeting on 2026-12-28 at 10:30:15 has 12 participants.",
+            "Order DE12 3456 ships from GB in 3 to 5 days.",
+            "Build 26.12.28-1 of 001A.2B is ready: https://example.com/a/b?c=1#d",
+            "commit d7b6d1742b731d2ae1530154d2366c7a93ffcdb5",
+            "id: 550e8400-e29b-41d4-a716-446655440000",
+            "at main (http://localhost:8080/app.js:120:15)",
+            "Colors: #1A2B3C, #4D5E6F and rgb(12, 34, 56)",
+            "Serial NO12-AB34-CD56, model AT-20-X",
+            "ISBN 978-3-16-148410-0",
+            "東京都千代田区1-2-3 第2ビル 10階",
+            "売上は1,234,567円（前年比 12.5%）です。",
+            "SHA256:Zk3 aa:bb:cc:dd",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
     fn the_results_do_not_overlap() {
         let text = "token: a@example.com 03-1234-5678";
-        let ranges = find_sensitive(text);
+        let ranges = find_sensitive(text, &PrivateWords::default());
         assert!(
             ranges
                 .windows(2)
@@ -589,7 +844,7 @@ mod tests {
             "((((",
             "+-+-",
         ] {
-            let _ = find_sensitive(text);
+            let _ = find_sensitive(text, &PrivateWords::from_lines("a\nテ"));
         }
     }
 }

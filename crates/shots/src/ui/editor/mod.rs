@@ -1195,10 +1195,11 @@ impl Editor {
             return;
         }
         let picture = self.picture.clone();
+        let words = cx.global::<Settings>().private_words.clone();
         // The user can remove the crop later, so the search includes the parts
         // that are not visible.
         let areas = cx.background_spawn(async move {
-            find_private_areas(Arc::new(picture.cropped(picture.area())))
+            find_private_areas(Arc::new(picture.cropped(picture.area())), &words)
         });
         cx.spawn(async move |editor, cx| {
             let areas = areas.await;
