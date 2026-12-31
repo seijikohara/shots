@@ -28,6 +28,9 @@ const TOLERANCE: u16 = 4 * LEVEL;
 /// without content. It does not show a movement. A mark below the pointer
 /// changes the differences by a smaller value.
 const MIN_EDGE: u16 = 8 * LEVEL;
+/// The largest change of the background below a mark, which shows the item below
+/// the pointer.
+const MAX_MARK: u16 = 48 * LEVEL;
 /// The largest change of the difference to the cell above in a translucent bar.
 /// The content below the bar changes its colors, but blurred content has no
 /// sharp edges.
@@ -75,6 +78,11 @@ const MAX_ANIMATION: f32 = 1. / 3.;
 /// as a part of the height. An insertion point and a progress indicator are
 /// smaller, and a scrolling area with several lines is higher.
 const MAX_REPLACED_PART: f32 = 1. / 8.;
+/// The largest factor between the contrasts of the same edge with and without a
+/// mark below the pointer.
+const MAX_CONTRAST_CHANGE: i32 = 2;
+/// The largest number of rows with the borders of the marks in two pictures.
+const MAX_MARK_BORDERS: usize = 4;
 /// The smallest part of the common content that must be inside the image at
 /// another position. A shorter part also occurs again in a correct image.
 const MIN_REPEATED_PART: f32 = 0.7;
@@ -164,6 +172,11 @@ impl Frame {
         self.levels[row * self.columns + column]
     }
 
+    /// Returns the level of the cell above and the level of the cell.
+    fn level_pair(&self, row: usize, column: usize) -> [u16; 2] {
+        [self.level(row - 1, column), self.level(row, column)]
+    }
+
     /// Returns the difference to the cell above. The first row has no value.
     fn step(&self, row: usize, column: usize) -> i32 {
         i32::from(self.level(row, column)) - i32::from(self.level(row - 1, column))
@@ -195,21 +208,6 @@ impl Frame {
 /// pixels.
 fn content_columns(width: usize) -> usize {
     (width - SCROLLBAR_WIDTH.min(width / 8)) / CELL
-}
-
-/// Returns whether two rows have the same differences to the rows above them.
-/// Each argument contains the levels of the row above and of the row.
-fn has_equal_steps([above, row]: [&[u16]; 2], [other_above, other_row]: [&[u16]; 2]) -> bool {
-    let steps = above.iter().zip(row);
-    let other_steps = other_above.iter().zip(other_row);
-    // Without a branch, the processor compares several cells at the same time.
-    !steps
-        .zip(other_steps)
-        .fold(false, |is_different, ((a, b), (c, d))| {
-            let step = i32::from(*b) - i32::from(*a);
-            let other_step = i32::from(*d) - i32::from(*c);
-            is_different | ((step - other_step).unsigned_abs() > MIN_EDGE.into())
-        })
 }
 
 fn brightness([blue, green, red, _]: &[u8; BYTES_PER_PIXEL]) -> usize {
@@ -253,12 +251,84 @@ enum Movement {
     Unclear(Unclear),
 }
 
+/// The comparison of an edge in two pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Match {
+    Equal,
+    /// A mark below the pointer explains the other contrast in one of the
+    /// pictures. The mark changes the background and the content in the same
+    /// direction, and it changes the background more.
+    Marked {
+        /// Whether the background is lighter in the new picture.
+        is_lighter: bool,
+    },
+    Different,
+}
+
+/// Compares an edge of two pictures. Each value contains the level of the cell
+/// above and the level of the cell. `background` is the most frequent level.
+fn compare_edges(new: [u16; 2], old: [u16; 2], background: u16) -> Match {
+    let [new, old] = [new, old].map(|levels| levels.map(i32::from));
+    let changes = [new[0] - old[0], new[1] - old[1]];
+    if (changes[0] - changes[1]).unsigned_abs() <= MIN_EDGE.into() {
+        return Match::Equal;
+    }
+    let tolerance = i32::from(TOLERANCE);
+    let has_no_edge = |[above, level]: [i32; 2]| (above - level).abs() <= tolerance;
+    let to_background = |level: i32| (level - i32::from(background)).abs();
+    // The border of a mark is an edge that the other picture does not have.
+    let is_background_above = if has_no_edge(new) || has_no_edge(old) {
+        changes[0].abs() > changes[1].abs()
+    } else {
+        to_background(old[0]) < to_background(old[1])
+    };
+    let (background, content) = if is_background_above {
+        (changes[0], changes[1])
+    } else {
+        (changes[1], changes[0])
+    };
+    let is_mark = background.abs() <= MAX_MARK.into()
+        && content >= background.min(0) - tolerance
+        && content <= background.max(0) + tolerance;
+    if is_mark {
+        Match::Marked {
+            is_lighter: background > 0,
+        }
+    } else {
+        Match::Different
+    }
+}
+
+/// The marks below the pointer in two pictures. Each picture has at most one mark,
+/// and the marks have opposite effects.
+#[derive(Debug, Default)]
+struct Marks {
+    /// The number of changes between the marks and the start of the first mark.
+    count: usize,
+    is_lighter: Option<bool>,
+}
+
+impl Marks {
+    const MAX: usize = 2;
+
+    /// Adds the next edge with the change of a mark, from the top to the bottom.
+    /// Returns whether at most one mark in each picture explains all changes.
+    fn add(&mut self, is_lighter: bool) -> bool {
+        if self.is_lighter.replace(is_lighter) != Some(is_lighter) {
+            self.count += 1;
+        }
+        self.count <= Self::MAX
+    }
+}
+
 /// The cells of two pictures that show a movement.
 struct Difference<'a> {
     old: &'a Frame,
     new: &'a Frame,
     /// The number of columns without the scrollbar.
     columns: usize,
+    /// The most frequent level of the new picture.
+    background: u16,
     /// Whether the content of each cell changed.
     changed: Vec<bool>,
     /// The rows from the first change to the last change.
@@ -289,10 +359,12 @@ impl<'a> Difference<'a> {
                 .filter(|&(row, column)| changed[row * new.columns + column])
                 .collect()
         };
+        let background = new.background();
         Some(Self {
             old,
             new,
             columns,
+            background,
             covered: covered_cells(new, &changed, rows.clone()),
             changed_rows: start..end,
             rows,
@@ -302,9 +374,22 @@ impl<'a> Difference<'a> {
         })
     }
 
-    /// Returns whether the content of a cell of the new picture was `distance`
-    /// rows below in the old picture.
-    fn is_equal(&self, row: usize, column: usize, distance: isize) -> bool {
+    /// Returns whether an edge of the new picture was `distance` rows below in the
+    /// old picture. In a translucent bar, the content below the bar changes the
+    /// colors, so a change is not a mark.
+    fn compare(&self, row: usize, column: usize, distance: isize) -> Match {
+        let old_row = row.wrapping_add_signed(distance);
+        let new = self.new.level_pair(row, column);
+        let old = self.old.level_pair(old_row, column);
+        match compare_edges(new, old, self.background) {
+            Match::Marked { .. } if self.is_covered(row, column, distance) => Match::Different,
+            result => result,
+        }
+    }
+
+    /// Returns whether the difference of a cell to the cell above is equal in the
+    /// pictures, which have `distance` rows between them.
+    fn has_equal_step(&self, row: usize, column: usize, distance: isize) -> bool {
         let old_row = row.wrapping_add_signed(distance);
         let difference = self.new.step(row, column) - self.old.step(old_row, column);
         difference.unsigned_abs() <= MIN_EDGE.into()
@@ -325,9 +410,17 @@ impl<'a> Difference<'a> {
         let count = samples.len();
         let max_rows = MAX_DIFFERENT_ROWS * self.new.image.height() as f32;
         let (mut errors, mut rows, mut last_row) = (0, 0, None);
+        let mut marks = Marks::default();
         for &(row, column) in samples {
-            if self.is_equal(row, column, distance) {
-                continue;
+            match self.compare(row, column, distance) {
+                Match::Equal => continue,
+                Match::Marked { is_lighter } => {
+                    if !marks.add(is_lighter) {
+                        return false;
+                    }
+                    continue;
+                }
+                Match::Different => {}
             }
             errors += 1;
             if last_row != Some(row) && !self.is_covered(row, column, distance) {
@@ -357,11 +450,18 @@ impl<'a> Difference<'a> {
 
         // Whether each row with content is equal.
         let mut rows: Vec<Option<bool>> = vec![None; height];
+        // The direction of the change by a mark in each row.
+        let mut marks: Vec<Option<bool>> = vec![None; height];
         // The rows without the bars that hide a part of the common content.
         let mut visible = 0..height;
         let mut is_below_translucent_bar = false;
         let mut compare = |row: usize, column: usize| {
-            let is_equal = self.is_equal(row, column, distance);
+            let is_equal = match self.compare(row, column, distance) {
+                Match::Equal => true,
+                // A mark does not make a part of a row lighter and a part darker.
+                Match::Marked { is_lighter } => *marks[row].get_or_insert(is_lighter) == is_lighter,
+                Match::Different => false,
+            };
             let old_row = row.wrapping_add_signed(distance);
             if is_equal || !self.is_covered(row, column, distance) {
                 rows[row] = Some(is_equal && rows[row].unwrap_or(true));
@@ -389,6 +489,10 @@ impl<'a> Difference<'a> {
         }
         for &(old_row, column) in common_edges(&self.old_edges, -distance, height) {
             compare(old_row.wrapping_add_signed(-distance), column);
+        }
+        let mut all_marks = Marks::default();
+        if !marks.into_iter().flatten().all(|mark| all_marks.add(mark)) {
+            return None;
         }
         let count = rows.iter().flatten().count();
         let different = rows.iter().flatten().filter(|is_equal| !**is_equal).count();
@@ -429,6 +533,29 @@ impl<'a> Difference<'a> {
         start..end
     }
 
+    /// Returns whether all edges stayed except for the borders of a mark below the
+    /// pointer. `is_moving` returns whether a column can move.
+    fn has_same_edges(&self, is_moving: impl Fn(usize) -> bool) -> bool {
+        let (mut stayed, mut replaced) = (0, 0);
+        for row in 1..self.new.image.height() {
+            let mut edges = (0..self.columns)
+                .filter(|&column| is_moving(column) && self.has_edge(row, column))
+                .peekable();
+            if edges.peek().is_none() {
+                continue;
+            }
+            if edges.any(|column| self.is_replaced(row, column)) {
+                replaced += 1;
+                if replaced > MAX_MARK_BORDERS {
+                    return false;
+                }
+            } else {
+                stayed += 1;
+            }
+        }
+        stayed >= MIN_ROWS
+    }
+
     /// Returns whether the content stayed, and only an insertion point or a small
     /// animation changed. `is_moving` returns whether a column can move.
     fn is_small(&self, is_moving: impl Fn(usize) -> bool) -> bool {
@@ -443,7 +570,10 @@ impl<'a> Difference<'a> {
                 .filter(|&&column| self.has_edge(row, column))
                 .peekable();
             count += usize::from(edges.peek().is_some());
-            if edges.any(|&column| self.is_changed(row, column)) {
+            // The row below a changed part also has another step.
+            let is_different =
+                |column: usize| self.is_changed(row, column) && self.is_replaced(row, column);
+            if edges.any(|&column| is_different(column)) {
                 different.push(row);
             }
         }
@@ -454,11 +584,7 @@ impl<'a> Difference<'a> {
             // The content beside the changed columns can stay.
             let columns: Vec<usize> = columns
                 .into_iter()
-                .filter(|&column| {
-                    different
-                        .iter()
-                        .any(|&row| self.has_edge(row, column) && self.is_changed(row, column))
-                })
+                .filter(|&column| different.iter().any(|&row| self.is_replaced(row, column)))
                 .collect();
             let content = (first..=last)
                 .filter(|&row| columns.iter().any(|&column| self.has_edge(row, column)))
@@ -471,6 +597,16 @@ impl<'a> Difference<'a> {
             // Without other content, the part can be a line that moved.
             && 2 * different.len() <= count;
         is_animation || different.len() as f32 <= MAX_DIFFERENT_ROWS * count as f32
+    }
+
+    /// Returns whether a cell of one of the pictures is an edge that the other
+    /// picture does not have. A mark below the pointer changes the brightness of
+    /// the content, but each edge stays at its position.
+    fn is_replaced(&self, row: usize, column: usize) -> bool {
+        let (new, old) = (self.new.step(row, column), self.old.step(row, column));
+        let (small, large) = (new.abs().min(old.abs()), new.abs().max(old.abs()));
+        let is_same_edge = new.signum() == old.signum() && small * MAX_CONTRAST_CHANGE >= large;
+        self.has_edge(row, column) && !is_same_edge && !self.has_equal_step(row, column, 0)
     }
 
     /// Returns whether a cell of one of the pictures is an edge.
@@ -560,6 +696,10 @@ fn movement(old: &Frame, new: &Frame, is_moving: impl Fn(usize) -> bool) -> Move
     let Some(difference) = Difference::new(old, new) else {
         return Movement::Same;
     };
+    // Equal rows also match at another position if a mark appears.
+    if difference.has_same_edges(&is_moving) {
+        return Movement::Small;
+    }
     let largest = (new.image.height() as f32 * MAX_MOVEMENT) as isize;
     // A match of all rows excludes a match with a translucent bar.
     let (mut shifts, mut translucent) = (Vec::new(), Vec::new());
@@ -620,6 +760,12 @@ pub struct Stitcher {
     last: Frame,
     /// The row of the image at which the last picture starts.
     top: isize,
+    /// The lowest picture and its first row in the image. The value is `None` if
+    /// no picture is below the last one.
+    lowest: Option<(Bitmap, isize)>,
+    /// The number of rows above the bar at the lower edge. The value is 0 before
+    /// the first movement.
+    content_end: usize,
     /// The reason of the first picture after the last clear position.
     unclear: Option<Unclear>,
     /// Whether the common content of two pictures also occurs at another
@@ -643,6 +789,8 @@ impl Stitcher {
         let last = Frame::new(first.clone());
         let mut stitcher = Self {
             top: 0,
+            lowest: None,
+            content_end: 0,
             unclear: None,
             is_repetitive: false,
             pixels: first.bytes().to_vec(),
@@ -705,10 +853,14 @@ impl Stitcher {
             Movement::By(shift) => {
                 self.unclear = None;
                 self.observe_columns(&frame, &shift);
+                let old_top = self.top;
                 self.top += shift.distance;
+                self.content_end = self.content_end.max(shift.content.end);
                 self.add_first_votes(&shift.content);
                 let is_complete = self.vote(&frame, &shift.content);
-                self.last = frame;
+                let old = std::mem::replace(&mut self.last, frame);
+                let lowest = self.lowest.take().unwrap_or((old.image, old_top));
+                self.lowest = Some(lowest).filter(|(_, top)| *top > self.top);
                 // One repetition is sufficient for the message.
                 self.is_repetitive = self.is_repetitive || self.occurs_again(shift.common_rows());
                 is_complete
@@ -721,28 +873,26 @@ impl Stitcher {
 
     /// Returns the whole image.
     pub fn finish(mut self) -> Bitmap {
-        self.remove_space_below_the_end();
-        let height = self.height();
-        let row_length = self.row_length();
         let fixed = self.fixed_columns();
-        let is_fixed = |column: usize| fixed.iter().any(|range| range.contains(&column));
+        let moving: Vec<usize> = (0..self.columns.len())
+            .filter(|column| !fixed.iter().any(|range| range.contains(column)))
+            .collect();
+        self.remove_space_below_the_end(&moving);
         // The lower part shows the end of the content with a footer.
-        if self.top + self.picture_height() as isize >= height as isize {
-            for row in self.picture_height() / 2..self.picture_height() {
-                let target = self.top + row as isize;
-                if !(0..height as isize).contains(&target) {
-                    continue;
-                }
-                for column in (0..self.columns.len()).filter(|&column| !is_fixed(column)) {
-                    let cell = self.last.cell(row, column);
-                    let start = target as usize * row_length + column * CELL_LENGTH;
-                    self.pixels[start..start + cell.len()].copy_from_slice(cell);
-                }
+        let lowest = match &self.lowest {
+            None => Some((&self.last.image, self.top)),
+            // Without a footer, all rows of the lowest picture have votes.
+            Some((image, top)) => {
+                (self.content_end < self.picture_height()).then_some((image, *top))
             }
+        };
+        if let Some((picture, top)) = lowest {
+            copy_lower_part(&mut self.pixels, picture, top, &moving);
         }
         for range in fixed {
             self.continue_background(range);
         }
+        let height = self.height();
         Bitmap::new(self.first.width(), height, self.pixels).unwrap_or(self.first)
     }
 
@@ -836,21 +986,34 @@ impl Stitcher {
         let frame = &self.last;
         let common = common.start.max(1)..common.end;
         let columns = content_columns(self.first.width());
+        // A bar at the side does not move, so it differs at every other position.
+        let is_fixed: Vec<bool> = self.columns[..columns]
+            .iter()
+            .map(|column| column.is_fixed() == Some(true))
+            .collect();
+        let background = frame.background();
         // Compares some cells of a row of the picture with the image. `top` is
         // the row of the image at which the picture would start.
-        let is_equal = |row: usize, columns: Range<usize>, top: isize| {
-            let rows = |row: usize| {
-                let start = row * frame.columns;
-                [start - frame.columns, start]
-                    .map(|start| start + columns.start..start + columns.end)
-            };
+        let compare = |row: usize, columns: Range<usize>, top: isize| {
             let image_row = row.wrapping_add_signed(top);
-            has_equal_steps(
-                rows(row).map(|cells| &frame.levels[cells]),
-                rows(image_row).map(|cells| &self.levels[cells]),
-            )
+            let mut result = Match::Equal;
+            for column in columns.filter(|&column| !is_fixed[column]) {
+                let index = image_row * frame.columns + column;
+                let image = [self.levels[index - frame.columns], self.levels[index]];
+                match compare_edges(frame.level_pair(row, column), image, background) {
+                    Match::Equal => {}
+                    marked @ Match::Marked { .. } if [Match::Equal, marked].contains(&result) => {
+                        result = marked;
+                    }
+                    _ => return Match::Different,
+                }
+            }
+            result
         };
-        let edges: Vec<_> = frame.edges(common.clone(), columns).collect();
+        let edges: Vec<_> = frame
+            .edges(common.clone(), columns)
+            .filter(|&(_, column)| !is_fixed[column])
+            .collect();
         // One edge of each row with content, in different columns.
         let samples: Vec<(usize, usize)> = edges
             .chunk_by(|a, b| a.0 == b.0)
@@ -869,18 +1032,33 @@ impl Stitcher {
             }
             let max_different = (MAX_DIFFERENT_ROWS * count as f32) as usize;
             let is_rare = |count: usize| count <= max_different;
-            let different_samples = samples[start..end]
-                .iter()
-                .filter(|&&(row, column)| !is_equal(row, column..column + 1, top));
+            let different_samples = samples[start..end].iter().filter(|&&(row, column)| {
+                compare(row, column..column + 1, top) == Match::Different
+            });
             // The end of the search after enough differences saves most of the time.
             if !is_rare(different_samples.take(max_different + 1).count()) {
                 return false;
             }
-            let different_rows = common
+            let mut different_rows = 0;
+            let mut marks = Marks::default();
+            for row in common
                 .clone()
                 .filter(|&row| !is_above(row) && !is_below(row))
-                .filter(|&row| !is_equal(row, 0..columns, top));
-            is_rare(different_rows.take(max_different + 1).count())
+            {
+                match compare(row, 0..columns, top) {
+                    Match::Equal => {}
+                    Match::Marked { is_lighter } => {
+                        if !marks.add(is_lighter) {
+                            return false;
+                        }
+                    }
+                    Match::Different => different_rows += 1,
+                }
+                if !is_rare(different_rows) {
+                    return false;
+                }
+            }
+            true
         };
         let mut tops = -(common.end as isize)..self.height() as isize;
         tops.any(|top| top != self.top && is_repetition(top))
@@ -984,18 +1162,54 @@ impl Stitcher {
         }
     }
 
-    /// Removes empty rows below the last picture. macOS moves the content too
+    /// Removes the space below the end of the content. macOS moves the content too
     /// far at the end of a page, and then it returns.
-    fn remove_space_below_the_end(&mut self) {
-        let row_length = self.row_length();
-        let end = self.top + self.picture_height() as isize;
-        let end = usize::try_from(end).unwrap_or_default() * row_length;
-        let Some(rest) = self.pixels.get(end..).filter(|rest| !rest.is_empty()) else {
+    fn remove_space_below_the_end(&mut self, columns: &[usize]) {
+        let Some((_, lowest_top)) = &self.lowest else {
             return;
         };
-        let (pixels, _) = rest.as_chunks::<BYTES_PER_PIXEL>();
-        if pixels.iter().all(|pixel| *pixel == pixels[0]) {
+        let row_length = self.row_length();
+        // The rows that only the pictures below the last one show.
+        let rows = [self.top, *lowest_top].map(|top| top + self.content_end as isize);
+        let [start, end] = rows.map(|row| usize::try_from(row).unwrap_or_default() * row_length);
+        let Some(space) = self.pixels.get(start..end) else {
+            return;
+        };
+        // The scrollbar is visible during the movement.
+        let content = content_columns(self.first.width());
+        let columns = || columns.iter().filter(|column| **column < content);
+        let mut pixels = space.chunks_exact(row_length).flat_map(|row| {
+            columns().flat_map(|column| {
+                let start = column * CELL_LENGTH;
+                let (pixels, _) = row[start..start + CELL_LENGTH].as_chunks::<BYTES_PER_PIXEL>();
+                pixels
+            })
+        });
+        let first = pixels.next();
+        if pixels.all(|pixel| Some(pixel) == first) {
+            let end = self.top + self.picture_height() as isize;
+            let end = usize::try_from(end).unwrap_or_default() * row_length;
             self.pixels.truncate(end);
+            self.lowest = None;
+        }
+    }
+}
+
+/// Copies the lower half of a picture, which starts at the row `top` of the image.
+fn copy_lower_part(image: &mut [u8], picture: &Bitmap, top: isize, columns: &[usize]) {
+    let row_length = (picture.width() * BYTES_PER_PIXEL).max(1);
+    let rows = picture.bytes().chunks_exact(row_length).enumerate();
+    for (row, source) in rows.skip(picture.height() / 2) {
+        let target = usize::try_from(top + row as isize).ok();
+        // The image has a largest height.
+        let Some(target) = target.and_then(|row| image.chunks_exact_mut(row_length).nth(row))
+        else {
+            continue;
+        };
+        for column in columns {
+            let start = column * CELL_LENGTH;
+            let cell = start..(start + CELL_LENGTH).min(row_length);
+            target[cell.clone()].copy_from_slice(&source[cell]);
         }
     }
 }
@@ -1642,6 +1856,44 @@ mod tests {
     }
 
     #[test]
+    fn equal_rows_beside_a_fixed_bar_cause_a_message() {
+        const BAR: usize = 48;
+        let messages = [false, true].map(|has_bar| {
+            let images = (0..12).filter(|seed| {
+                let page = similar_rows(Content::SparseTable, *seed);
+                let picture = |top| {
+                    let mut picture = part(&page, top, HEIGHT);
+                    if has_bar {
+                        paint(&mut picture, 0, 0, BAR, HEIGHT, [245, 240, 235, 255]);
+                        for line in 0..HEIGHT / LINE {
+                            write(&mut picture, 8, line * LINE + 2, 32, 500 + line);
+                        }
+                    }
+                    picture
+                };
+                let mut random = random(seed + 1_000);
+                let mut top = 0;
+                let mut stitcher = Stitcher::new(picture(top));
+                for index in 0..12 {
+                    let is_jump = index == 1 + seed % 6;
+                    top += random(if is_jump {
+                        HEIGHT..2 * HEIGHT
+                    } else {
+                        1..HEIGHT / 2
+                    });
+                    stitcher.add(picture(top)).unwrap();
+                }
+                stitcher.can_miss_rows()
+            });
+            images.count()
+        });
+        assert!(
+            messages[0] > 0 && messages[1] >= messages[0],
+            "{messages:?}"
+        );
+    }
+
+    #[test]
     fn the_title_of_a_large_post_shows_the_position() {
         // Each post has a title with one line and the same 24 other lines. The
         // title has about 4 % of the rows with content.
@@ -1673,25 +1925,48 @@ mod tests {
         }
     }
 
+    /// Makes the background of some rows darker.
+    fn mark(picture: &mut Bitmap, rows: Range<usize>, percent: usize) {
+        let bytes = picture.bytes_mut().chunks_mut(WIDTH * 4);
+        for value in bytes.skip(rows.start).take(rows.len()).flatten() {
+            *value = (usize::from(*value) * (100 - percent) / 100) as u8;
+        }
+    }
+
     #[test]
     fn a_mark_below_the_pointer_does_not_hide_the_position() {
         const TALL: usize = 400;
         const POINTER: usize = 200;
         let page = page(100);
-        let picture = |top: usize| {
-            let mut picture = part(&page, top, TALL);
-            let line = (top + POINTER) / LINE * LINE - top;
-            let rows = picture.bytes_mut().chunks_mut(WIDTH * 4);
-            for value in rows.skip(line).take(LINE).flatten() {
-                *value = (usize::from(*value) * 97 / 100) as u8;
+        for percent in [3, 8, 12] {
+            let picture = |top: usize| {
+                let mut picture = part(&page, top, TALL);
+                let line = (top + POINTER) / LINE * LINE - top;
+                mark(&mut picture, line..line + LINE, percent);
+                picture
+            };
+            let mut stitcher = Stitcher::new(picture(0));
+            for step in 1..20 {
+                let result = stitcher.add(picture(step * 30));
+                assert_eq!(result, Ok(Step::Moved), "{percent} {step}");
             }
-            picture
-        };
-        let mut stitcher = Stitcher::new(picture(0));
-        for step in 1..20 {
-            assert_eq!(stitcher.add(picture(step * 30)), Ok(Step::Moved), "{step}");
+            assert_eq!(stitcher.height(), 19 * 30 + TALL);
         }
-        assert_eq!(stitcher.height(), 19 * 30 + TALL);
+    }
+
+    #[test]
+    fn a_mark_that_appears_or_disappears_is_not_a_movement() {
+        const TALL: usize = 400;
+        let picture = part(&page(100), 0, TALL);
+        for (percent, height) in [(2, 60), (8, 60), (8, 90), (8, 130), (12, 130)] {
+            let mut marked = picture.clone();
+            mark(&mut marked, 120..120 + height, percent);
+            let mut stitcher = Stitcher::new(picture.clone());
+            for picture in [&marked, &picture, &marked, &picture] {
+                let step = stitcher.add(picture.clone());
+                assert_eq!(step, Ok(Step::Still), "{percent} {height}");
+            }
+        }
     }
 
     #[test]
@@ -1713,6 +1988,55 @@ mod tests {
         let tops = [bottom - 30, bottom, bottom + 25, bottom + 10, bottom];
         let result = join(&page, &tops, |_, _| {});
         assert_same(&result, &part(&page, bottom - 30, 30 + HEIGHT));
+    }
+
+    #[test]
+    fn a_return_below_a_footer_keeps_the_last_rows() {
+        const TALL: usize = 240;
+        const FOOTER: usize = 40;
+        const LOWEST: usize = 160;
+        let footer = |image: &mut Bitmap| {
+            let top = image.height() - FOOTER;
+            paint(image, 0, top, WIDTH, FOOTER, [200, 90, 10, 255]);
+            write(image, 8, top + 10, 100, 7);
+        };
+        let page = page(60);
+        let mut expected = part(&page, 0, LOWEST + TALL);
+        footer(&mut expected);
+        for distance in [10, 20, 30, 40, 60, 100] {
+            let down = (0..=LOWEST).step_by(10);
+            let up = (LOWEST - distance..=LOWEST - 10).rev().step_by(10);
+            let mut stitcher = Stitcher::new({
+                let mut picture = part(&page, 0, TALL);
+                footer(&mut picture);
+                picture
+            });
+            for top in down.skip(1).chain(up) {
+                let mut picture = part(&page, top, TALL);
+                footer(&mut picture);
+                assert_eq!(stitcher.add(picture), Ok(Step::Moved), "{distance} {top}");
+            }
+            assert_same(&stitcher.finish(), &expected);
+        }
+    }
+
+    #[test]
+    fn the_space_above_a_footer_is_not_a_part() {
+        const FOOTER: usize = 24;
+        let mut page = page(30);
+        let end = page.height() - 60;
+        paint(&mut page, 0, end, WIDTH, 60, PAPER);
+        let footer = |image: &mut Bitmap, _| {
+            let top = image.height() - FOOTER;
+            paint(image, 0, top, WIDTH, FOOTER, [200, 90, 10, 255]);
+        };
+        // The end of the content is directly above the footer.
+        let bottom = end + FOOTER - HEIGHT;
+        let tops = [bottom - 30, bottom, bottom + 20, bottom + 8, bottom];
+        let result = join(&page, &tops, footer);
+        let mut expected = part(&page, bottom - 30, 30 + HEIGHT);
+        footer(&mut expected, 0);
+        assert_same(&result, &expected);
     }
 
     #[test]
