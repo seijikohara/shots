@@ -2,10 +2,10 @@
 
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
-use gpui::{
-    ActivationPolicy, App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, Global, Pixels,
-    PlatformDisplay, Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle,
-    WindowOptions, point, px, size,
+use gpui_kit::{
+    ActivationPolicy, AnyWeakEntity, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds,
+    Context, DisplayId, Entity, Global, Pixels, PlatformDisplay, Render, Size, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, component::Root, point, px, size,
 };
 use shots_document::State;
 use shots_macos::{allow_quit, free_closed_windows, pointer_display, title_bar_height};
@@ -13,7 +13,7 @@ use shots_macos::{allow_quit, free_closed_windows, pointer_display, title_bar_he
 use crate::{
     capture,
     picture::Picture,
-    ui::{editor::Editor, permission::Permission, preferences::Preferences, toast},
+    ui::{editor::Editor, toast},
 };
 
 /// The smallest editor that shows all controls.
@@ -77,11 +77,7 @@ fn open_prepared_editor(
     let display_id = display_with_pointer(cx);
     let available = display_size(display_id, cx);
     let content = editor_size(Editor::natural_size(&picture, &state), available);
-    let editors = cx
-        .windows()
-        .iter()
-        .filter(|window| window.downcast::<Editor>().is_some())
-        .count();
+    let editors = windows_with::<Editor>(cx).len();
     let offset = CASCADE * editors as f32;
     let origin = point(
         (available.width - content.width) / 2. + offset,
@@ -158,11 +154,7 @@ pub fn show_single<V: Render + 'static>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
 ) {
-    let existing = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<V>());
-    if let Some(window) = existing {
+    if let Some((window, _)) = windows_with::<V>(cx).pop() {
         cx.activate(true);
         let result = window.update(cx, |_, window, _| window.activate_window());
         if let Err(error) = result {
@@ -192,6 +184,40 @@ pub fn show_single<V: Render + 'static>(
     open(options, cx, build);
 }
 
+/// The views in the normal windows. A window knows only its [`Root`], so the app
+/// remembers the view inside each root.
+#[derive(Default)]
+struct Views(Vec<(AnyWindowHandle, AnyWeakEntity)>);
+
+impl Global for Views {}
+
+/// Creates the root of a normal window. The root contains the view from `build`,
+/// and draws the tooltips and the messages of the components.
+pub fn root<V: Render + 'static>(
+    window: &mut Window,
+    cx: &mut Context<Root>,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+) -> Root {
+    let view = cx.new(|cx| build(window, cx));
+    let views = &mut cx.default_global::<Views>().0;
+    views.retain(|(_, view)| view.is_upgradable());
+    views.push((window.window_handle(), view.downgrade().into()));
+    Root::new(view, window, cx)
+}
+
+/// Returns the open windows with a view of one type.
+pub fn windows_with<V: 'static>(cx: &App) -> Vec<(AnyWindowHandle, Entity<V>)> {
+    let Some(Views(views)) = cx.try_global::<Views>() else {
+        return Vec::new();
+    };
+    let open = cx.windows();
+    views
+        .iter()
+        .filter(|(window, _)| open.contains(window))
+        .filter_map(|(window, view)| Some((*window, view.upgrade()?.downcast().ok()?)))
+        .collect()
+}
+
 /// The number of windows with a title bar that the framework creates now.
 #[derive(Default)]
 struct Opening(usize);
@@ -207,7 +233,7 @@ fn open<V: Render + 'static>(
     // An app without a Dock icon has no menu bar and is not in the app switcher.
     cx.default_global::<Opening>().0 += 1;
     update_activation_policy(cx);
-    let window = cx.open_window(options, |window, cx| cx.new(|cx| build(window, cx)));
+    let window = cx.open_window(options, |window, cx| cx.new(|cx| root(window, cx, build)));
     cx.spawn(async move |cx| {
         let result = window.await;
         cx.update(|cx| {
@@ -245,12 +271,12 @@ pub fn follow_open_windows(cx: &mut App) {
 /// pinned image, and a selection are not such windows.
 pub fn has_normal_window(cx: &App) -> bool {
     let is_opening = cx.try_global::<Opening>().is_some_and(|count| count.0 > 0);
+    // Only a normal window has a root.
     is_opening
-        || cx.windows().iter().any(|window| {
-            window.downcast::<Editor>().is_some()
-                || window.downcast::<Preferences>().is_some()
-                || window.downcast::<Permission>().is_some()
-        })
+        || cx
+            .windows()
+            .iter()
+            .any(|window| window.downcast::<Root>().is_some())
 }
 
 fn update_activation_policy(cx: &mut App) {
@@ -309,15 +335,12 @@ async fn can_leave(cx: &mut AsyncApp) -> bool {
             return false;
         }
     }
-    let editors: Vec<WindowHandle<Editor>> = cx.update(|cx| {
-        cx.windows()
-            .iter()
-            .filter_map(|window| window.downcast::<Editor>())
-            .collect()
-    });
-    for editor in editors {
+    let editors = cx.update(|cx| windows_with::<Editor>(cx));
+    for (window, editor) in editors {
         // The user can close the window during the question of another one.
-        let answer = editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
+        let answer = window.update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| editor.ask_before_close(window, cx))
+        });
         if let Ok(answer) = answer
             && !answer.await
         {
@@ -337,15 +360,16 @@ mod tests {
     use std::cell::Cell;
 
     use futures_channel::oneshot;
-    use gpui::TestAppContext;
+    use gpui_kit::TestAppContext;
 
     use super::*;
-    use crate::{actions, fixtures, output::OutputError, settings::Settings, theme::Theme};
+    use crate::{actions, fixtures, output::OutputError, settings::Settings, theme};
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_window_counts_while_it_opens(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Theme::dark());
+            gpui_kit::init(cx);
+            theme::init(cx);
             cx.set_global(Settings::default());
             actions::init(cx);
             assert!(!has_normal_window(cx));
@@ -368,7 +392,7 @@ mod tests {
         cx.update(|cx| assert!(!has_normal_window(cx)));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_app_stays_open_until_a_capture_has_its_output(cx: &mut TestAppContext) {
         let has_left = Rc::new(Cell::new(false));
         for result in [Ok(()), Err(OutputError::OpenDocument)] {
@@ -403,7 +427,7 @@ mod tests {
         end
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_second_command_also_waits_for_the_output(cx: &mut TestAppContext) {
         let count = Rc::new(Cell::new(0));
         let leave = |cx: &mut TestAppContext| {

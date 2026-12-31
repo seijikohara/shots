@@ -1,20 +1,26 @@
 //! A small window with an image that stays above all other windows.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, DisplayId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
     Pixels, Render, ScrollEvent, Size, Window, WindowBounds, WindowKind, WindowOptions, canvas,
-    div, point, prelude::*, px, size,
+    component::{
+        Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        tooltip::Tooltip,
+    },
+    div, point,
+    prelude::*,
+    px, size,
 };
 use shots_document::Pixels as _;
 use shots_macos::NativeWindow;
 
 use crate::{
-    assets::Icon,
+    assets::IconName,
     output::{Job, OutputError},
     painter::{paint_image, release},
     picture::{Picture, Thumbnail},
-    theme::ActiveTheme as _,
-    ui::components::{Button, floating, tooltip},
+    ui::components::{controls, floating},
     windows,
 };
 
@@ -26,6 +32,8 @@ const MIN_SIDE: Pixels = px(48.);
 const SCROLL_ZOOM: f32 = 0.004;
 const WHEEL_LINE: Pixels = px(20.);
 
+/// The view of the window. The app draws the window, because the library has no
+/// component for an image that moves and resizes its window.
 struct Pin {
     picture: Picture,
     thumbnail: Thumbnail,
@@ -57,15 +65,7 @@ pub fn open(picture: Picture, display_id: Option<DisplayId>, cx: &mut App) {
         ..WindowOptions::default()
     };
     let window = cx.open_window(options, |window, cx| {
-        cx.new(|cx| {
-            let focus = cx.focus_handle();
-            focus.focus(window, cx);
-            Pin {
-                picture,
-                thumbnail: Thumbnail::default(),
-                focus,
-            }
-        })
+        cx.new(|cx| Pin::new(picture, window, cx))
     });
     cx.spawn(async move |cx| {
         let native = match window.await {
@@ -100,6 +100,16 @@ fn scaled(content: Size<Pixels>, factor: f32) -> Size<Pixels> {
 }
 
 impl Pin {
+    fn new(picture: Picture, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            picture,
+            thumbnail: Thumbnail::default(),
+            focus,
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -152,7 +162,7 @@ impl Render for Pin {
         div()
             .id("pin")
             .group("pin")
-            .role(gpui::Role::Image)
+            .role(gpui_kit::Role::Image)
             .aria_label("Pinned screenshot")
             .relative()
             .size_full()
@@ -178,23 +188,70 @@ impl Render for Pin {
                     .invisible()
                     .group_hover("pin", |style| style.visible())
                     .child(
-                        floating(cx.theme()).child(
-                            Button::icon_only("close", "Close", Icon::Close)
-                                .on_click(|_, window, _| window.remove_window()),
+                        floating(cx).child(
+                            // The tooltip of a button needs a window with `Root`.
+                            controls()
+                                .id("close-control")
+                                .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
+                                .child(
+                                    Button::new("close")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::Close))
+                                        .accessibility_label("Close")
+                                        .on_click(|_, window, _| window.remove_window()),
+                                ),
                         ),
                     ),
             )
-            .tooltip(tooltip(
-                "Drag to move. Scroll to resize. Double-click to close.",
-            ))
+            .tooltip(|window, cx| {
+                Tooltip::new("Drag to move. Scroll to resize. Double-click to close.")
+                    .build(window, cx)
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, test::TestWindowExt as _};
     use shots_document::Bitmap;
 
     use super::*;
+    use crate::theme;
+
+    fn open_pin(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+        });
+        let picture = Picture::new(Bitmap::filled(400, 300, [0; 4]), 2.);
+        let window = cx.open_window(size(px(200.), px(150.)), |window, cx| {
+            Pin::new(picture, window, cx)
+        });
+        VisualTestContext::from_window(window.into(), cx).into_mut()
+    }
+
+    /// The test platform panics if a press moves the window.
+    #[gpui_kit::test]
+    fn the_close_button_closes_the_window(cx: &mut TestAppContext) {
+        let cx = open_pin(cx);
+        cx.simulate_mouse_move(point(px(100.), px(75.)), None, Modifiers::default());
+        let button = cx.update(|window, cx| {
+            window.render_frame(cx);
+            let button = window.find("close");
+            assert_eq!(button.label(), Some("Close"));
+            button.bounds().center()
+        });
+        cx.simulate_click(button, Modifiers::default());
+        assert!(cx.windows().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_escape_key_closes_the_window(cx: &mut TestAppContext) {
+        let cx = open_pin(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(cx.windows().is_empty());
+    }
 
     #[test]
     fn a_pinned_image_fits_the_display() {

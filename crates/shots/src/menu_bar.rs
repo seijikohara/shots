@@ -1,7 +1,7 @@
 //! The menu in the menu bar of macOS and the shortcuts that work in every app.
 
 use futures_channel::mpsc;
-use gpui::{App, Global};
+use gpui_kit::{App, Global};
 use shots_macos::{HotKeys, MenuEntry, Shortcut, StatusItem};
 
 use crate::{

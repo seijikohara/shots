@@ -26,7 +26,7 @@ pub mod windows;
 use std::path::PathBuf;
 
 use futures_channel::mpsc;
-use gpui::{Action, App, AppContext as _, ClipboardEntry, QuitMode};
+use gpui_kit::{Action, App, AppContext as _, ClipboardEntry, QuitMode};
 use shots_document::State;
 use shots_macos::{
     decode, file_from_url, has_screen_access, protect_unsaved_windows, show_earlier_instance,
@@ -40,7 +40,6 @@ use crate::{
     assets::Assets,
     picture::Picture,
     settings::{CaptureKind, Settings},
-    theme::Theme,
     ui::{editor::Editor, permission, preferences, toast},
 };
 
@@ -56,7 +55,7 @@ pub fn run() {
     if !protect_unsaved_windows(move || drop(quit_sender.unbounded_send(()))) {
         log::warn!("The Dock can quit the app without a question");
     }
-    let app = gpui_platform::application()
+    let app = gpui_kit::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit);
     app.on_open_urls(move |urls| {
@@ -69,7 +68,8 @@ pub fn run() {
         }
     });
     app.run(|cx: &mut App| {
-        cx.set_global(Theme::for_appearance(cx.window_appearance()));
+        gpui_kit::init(cx);
+        theme::init(cx);
         cx.set_global(Settings::load());
         actions::init(cx);
         handle_commands_of_every_window(cx);
