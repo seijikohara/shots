@@ -1008,18 +1008,28 @@ impl Editor {
                     if own_file.is_some_and(|own_file| output::is_same_file(&own_file, &file)) {
                         return Err(OutputError::OpenDocument);
                     }
-                    job.without_hidden_content().save(&file).map(|()| file)
+                    let copy = job.without_hidden_content();
+                    copy.save(&file).map(|()| (file, copy.has_cut_text()))
                 })
                 .await;
             let _ = editor.update(cx, |editor, cx| {
                 editor.running_saves -= 1;
                 match result {
-                    Ok(file) => {
+                    Ok((file, has_cut_text)) => {
                         if !editor.has_document_file() {
                             editor.document.mark_saved(state);
                         }
                         let name = file.file_name().unwrap_or_default().to_string_lossy();
-                        editor.show_notice(format!("Saved {name} without the hidden content"), cx);
+                        let saved = format!("Saved {name} without the hidden content");
+                        // A long name can move the end of the notice out of the bar.
+                        editor.show_notice(
+                            if has_cut_text {
+                                format!("A text at the edge stays complete in the copy. {saved}")
+                            } else {
+                                saved
+                            },
+                            cx,
+                        );
                     }
                     Err(error) => editor.show_error(&error, cx),
                 }

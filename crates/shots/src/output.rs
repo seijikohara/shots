@@ -113,6 +113,13 @@ impl Job {
         }
     }
 
+    /// Returns whether an editable document would contain the hidden part of a
+    /// text at the edge.
+    pub fn has_cut_text(&self) -> bool {
+        self.state
+            .has_cut_text(self.picture.size(), &CoreTextShaper::new())
+    }
+
     /// Writes the document to `file`. The extension selects the format.
     pub fn save(&self, file: &Path) -> Result<(), OutputError> {
         let content = if is_document(file) {

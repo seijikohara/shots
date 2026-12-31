@@ -799,6 +799,34 @@ fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut Test
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[gpui::test]
+fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-edge", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (editor, cx) = open(State::default(), cx);
+    cx.executor().allow_parking();
+    let save = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("alt-shift-cmd-s");
+        cx.simulate_new_path_selection(|_| Some(folder.join("copy.shots")));
+        cx.run_until_parked();
+        let notice = editor.read_with(cx, |editor, _| editor.notice.clone());
+        notice.unwrap().to_string()
+    };
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(150., 100.), Modifiers::default());
+    cx.simulate_input("confidential");
+    cx.simulate_keystrokes("escape");
+    let saved = "Saved copy.shots without the hidden content";
+    assert_eq!(save(cx), saved);
+
+    cx.simulate_keystrokes("c");
+    drag(cx, at(170., 50.), at(400., 200.));
+    cx.simulate_keystrokes("enter");
+    let warning = "A text at the edge stays complete in the copy";
+    assert_eq!(save(cx), format!("{warning}. {saved}"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 // Tools
 
 #[gpui::test]

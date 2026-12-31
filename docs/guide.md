@@ -210,8 +210,8 @@ You can also select **File** > **Save a Copy without the Hidden Content…**.
 | --- | --- |
 | Redactions | A part of the image. Nobody can remove them. |
 | Image outside the crop | Missing |
-| Annotations fully outside the crop and the background | Missing |
-| Other annotations | Editable. An annotation at the edge of the crop is complete, also its hidden part. |
+| Annotations fully outside the crop and the background | Missing, also if their shadow is visible |
+| Other annotations | Editable. An annotation at the edge of the crop is complete, also its hidden part. For a text at the edge, a message mentions the hidden part. |
 
 The copy does not replace the open document.
 The open document keeps the original image.

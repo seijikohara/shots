@@ -91,7 +91,9 @@ impl Composer {
     /// redactions become pixels, and the image ends at the crop.
     ///
     /// The other annotations stay editable. The state contains no annotation
-    /// outside the canvas, because its text would still be readable.
+    /// outside the canvas, because its text would still be readable. A visible
+    /// shadow alone does not keep an annotation. See also
+    /// [`State::has_cut_text`].
     pub fn without_hidden_content(
         &mut self,
         state: &State,
@@ -100,15 +102,12 @@ impl Composer {
     ) -> (Bitmap, State) {
         let size = image.area().size;
         let (visible, canvas) = (state.visible_area(size), state.canvas(size));
-        let mut shadows = Shadows::default();
-        let mut is_visible = |annotation: &Annotation| match annotation.shape {
+        let is_visible = |annotation: &Annotation| match annotation.shape {
             Shape::Redaction { .. } => false,
             // A bright area outside the canvas still makes the image dark.
             Shape::Spotlight { .. } => true,
-            _ => shadows
-                .items(annotation, shaper)
-                .into_iter()
-                .chain(scene::draw(annotation, shaper))
+            _ => scene::draw(annotation, shaper)
+                .iter()
                 .any(|item| item.bounds().is_some_and(|area| area.intersects(canvas))),
         };
         let annotations = state
@@ -271,7 +270,7 @@ mod tests {
         let mut document = document();
         let line = |start, end| Shape::Line { start, end };
         document.add(line(point(70., 20.), point(90., 20.)), STYLE);
-        // The line ends above the crop, but its shadow is visible.
+        // The line ends above the crop. Only its shadow would be visible.
         let shadow = Style {
             shadow: true,
             ..STYLE
@@ -289,12 +288,33 @@ mod tests {
             shapes,
             [
                 &line(point(-40., -50.), point(10., 0.)),
-                &line(point(5., -3.), point(15., -3.)),
                 &Shape::Spotlight {
                     area: rect(-40., -50., 5., 5.)
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_copy_contains_no_text_outside_the_canvas() {
+        let image = Bitmap::filled(100, 80, [1, 2, 3, 255]);
+        let style = Style {
+            shadow: true,
+            ..STYLE
+        };
+        // The letters are 24 pixels high.
+        for (top, is_visible) in [(25., false), (26., false), (27., true)] {
+            let mut document = Document::new(size(100., 80.));
+            let text = Shape::Text {
+                origin: point(10., top),
+                text: "ab".into(),
+            };
+            document.add(text, style);
+            document.set_crop(Some(rect(0., 50., 100., 30.)));
+            let (_, copy) =
+                Composer::new().without_hidden_content(document.state(), &image, &Boxes);
+            assert_eq!(copy.annotations.len(), usize::from(is_visible), "{top}");
+        }
     }
 
     #[test]
