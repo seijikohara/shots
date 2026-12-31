@@ -1,6 +1,6 @@
 //! Takes pictures of the displays and of single windows.
 
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 use block2::RcBlock;
 use futures_channel::oneshot;
@@ -9,14 +9,14 @@ use objc2_core_foundation::{CFArray, CFRetained};
 use objc2_core_graphics::{CGImage, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
-    SCCaptureResolutionType, SCContentFilter, SCScreenshotManager, SCShareableContent,
-    SCStreamConfiguration, SCWindow,
+    SCCaptureResolutionType, SCContentFilter, SCRunningApplication, SCScreenshotManager,
+    SCShareableContent, SCStreamConfiguration, SCWindow,
 };
-use shots_document::{Bitmap, Rect, Size, size};
+use shots_document::{Bitmap, Rect, Size, point, size};
 
 use crate::{
     Error,
-    convert::{bitmap, from_cg_rect},
+    convert::{bitmap, cg_rect, from_cg_rect},
     has_screen_access,
 };
 
@@ -27,6 +27,12 @@ const HIGHEST_WINDOW_LEVEL: isize = 19;
 const MENU_LEVEL: isize = 101;
 /// Smaller windows are invisible helpers of an app.
 const MIN_WINDOW_SIZE: f32 = 24.;
+
+/// The number of times that the app reads the list of apps to find itself. The
+/// first list can be older than the first window of the app.
+const LIST_ATTEMPTS: usize = 11;
+/// The time between two attempts. All attempts together wait for one second.
+const LIST_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A picture with the resolution of its display.
 #[derive(Clone, Debug)]
@@ -105,7 +111,7 @@ pub async fn capture_screens() -> Result<Vec<Screen>, Error> {
                     frame: from_cg_rect(display.frame()),
                 }
             };
-            (display, request(&filter))
+            (display, request(&filter, None))
         })
         .collect();
 
@@ -156,9 +162,112 @@ pub async fn capture_window(id: u32) -> Result<Capture, Error> {
         SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
     };
     drop(window);
-    let request = request(&filter);
+    let request = request(&filter, None);
     drop((filter, content));
     request.finish().await
+}
+
+/// Takes several pictures of the same area of a display. The pictures do not
+/// contain the windows of this app.
+#[derive(Debug)]
+pub struct AreaCapture {
+    filter: Retained<SCContentFilter>,
+    /// The area in points of the display.
+    source: Rect,
+}
+
+impl AreaCapture {
+    /// Prepares the pictures of `area`, in pixels of the display with the
+    /// identifier `display`. Open a window of this app before the call, so that
+    /// macOS lists this app.
+    ///
+    /// `wait` returns after the given time. The function waits for at most one
+    /// second until macOS lists this app.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the app has no access, if the display is not
+    /// connected, if the area is too small, or if macOS does not list this app.
+    pub async fn new(
+        display: u32,
+        area: Rect,
+        wait: impl AsyncFn(Duration),
+    ) -> Result<Self, Error> {
+        let (content, apps) = find_in_list(shareable_content, own_apps, wait).await?;
+        // SAFETY: The method has no preconditions.
+        let screen = unsafe { content.displays() }
+            .iter()
+            // SAFETY: The method has no preconditions.
+            .find(|screen| unsafe { screen.displayID() } == display)
+            .ok_or_else(|| Error::Capture("the display is not connected".into()))?;
+        // SAFETY: The filter, the display, and the lists are valid objects.
+        let filter = unsafe {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &screen,
+                &NSArray::from_retained_slice(&apps),
+                &NSArray::new(),
+            )
+        };
+        // SAFETY: The method has no preconditions.
+        let source = whole_points(area, unsafe { filter.pointPixelScale() });
+        if source.is_empty() {
+            return Err(Error::Empty);
+        }
+        Ok(Self { filter, source })
+    }
+
+    /// Takes a picture.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the app has no access or if the display is not
+    /// connected.
+    pub async fn capture(&self) -> Result<Capture, Error> {
+        request(&self.filter, Some(self.source)).finish().await
+    }
+}
+
+/// Reads a list until it contains this app, and waits between two attempts. The
+/// second value is the result of `find`.
+async fn find_in_list<L, T>(
+    read: impl AsyncFn() -> Result<L, Error>,
+    find: impl Fn(&L) -> Vec<T>,
+    wait: impl AsyncFn(Duration),
+) -> Result<(L, Vec<T>), Error> {
+    for attempt in 0..LIST_ATTEMPTS {
+        if attempt > 0 {
+            wait(LIST_INTERVAL).await;
+        }
+        let list = read().await?;
+        let found = find(&list);
+        if !found.is_empty() {
+            return Ok((list, found));
+        }
+    }
+    Err(Error::NotListed)
+}
+
+/// Returns the entries of this app.
+fn own_apps(content: &Retained<SCShareableContent>) -> Vec<Retained<SCRunningApplication>> {
+    // SAFETY: The method has no preconditions.
+    unsafe { content.applications() }
+        .iter()
+        // SAFETY: The method has no preconditions.
+        .filter(|app| u32::try_from(unsafe { app.processID() }) == Ok(std::process::id()))
+        .collect()
+}
+
+/// Converts pixels to points and removes incomplete points at the edges. macOS
+/// would blur a picture that starts between two points.
+fn whole_points(area: Rect, scale: f32) -> Rect {
+    Rect::from_corners(
+        point((area.left() / scale).ceil(), (area.top() / scale).ceil()),
+        point(
+            (area.right() / scale).floor(),
+            (area.bottom() / scale).floor(),
+        ),
+    )
 }
 
 /// Returns the displays and the windows.
@@ -227,11 +336,13 @@ impl Request {
     }
 }
 
-/// Starts to take a picture.
-fn request(filter: &SCContentFilter) -> Request {
+/// Starts to take a picture of the whole content, or of the area `source` in
+/// points.
+fn request(filter: &SCContentFilter, source: Option<Rect>) -> Request {
     // SAFETY: The methods have no preconditions.
-    let (scale, area) = unsafe { (filter.pointPixelScale(), filter.contentRect()) };
-    let pixels = pixel_size(from_cg_rect(area).size, scale);
+    let (scale, content) = unsafe { (filter.pointPixelScale(), filter.contentRect()) };
+    let area = source.unwrap_or_else(|| from_cg_rect(content));
+    let pixels = pixel_size(area.size, scale);
     // SAFETY: The methods have no preconditions, and the values are in the
     // documented ranges.
     let configuration = unsafe {
@@ -244,6 +355,9 @@ fn request(filter: &SCContentFilter) -> Request {
         configuration.setIgnoreGlobalClipSingleWindow(true);
         configuration.setCaptureResolution(SCCaptureResolutionType::Best);
         configuration.setColorSpaceName(objc2_core_graphics::kCGColorSpaceSRGB);
+        if let Some(source) = source {
+            configuration.setSourceRect(cg_rect(source));
+        }
         configuration
     };
     let (sender, receiver) = oneshot::channel();
@@ -338,7 +452,45 @@ fn window_order() -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use futures_executor::block_on;
+    use shots_document::rect;
+
     use super::*;
+
+    #[test]
+    fn a_repeated_picture_needs_the_entry_of_this_app() {
+        // Returns the entries and the time until the list contains one. macOS lists
+        // the app after the time `start`.
+        let find = |start: Duration| {
+            let time = Cell::new(Duration::ZERO);
+            let read = async || Ok(if time.get() < start { vec![] } else { vec![7] });
+            let wait = async |duration| time.set(time.get() + duration);
+            let result = block_on(find_in_list(read, Vec::clone, wait));
+            (result.map(|(_, found)| found), time.get())
+        };
+        for milliseconds in [0, 100, 500, 1_000] {
+            let start = Duration::from_millis(milliseconds);
+            let (result, time) = find(start);
+            assert_eq!((result.unwrap(), time), (vec![7], start));
+        }
+        let (result, time) = find(Duration::from_secs(5));
+        assert!(matches!(result, Err(Error::NotListed)));
+        assert_eq!(time, Duration::from_secs(1));
+
+        // Another attempt does not help without access.
+        let read = async || Err::<Vec<u32>, _>(Error::NoScreenAccess);
+        let wait = async |_| unreachable!();
+        let result = block_on(find_in_list(read, Vec::clone, wait));
+        assert!(matches!(result, Err(Error::NoScreenAccess)));
+    }
+
+    #[test]
+    fn a_repeated_picture_starts_and_ends_at_whole_points() {
+        let area = whole_points(rect(3., 4., 100., 101.), 2.);
+        assert_eq!(area, rect(2., 2., 49., 50.));
+        assert_eq!(whole_points(area, 1.), area);
+        assert!(whole_points(rect(3., 3., 1., 1.), 2.).is_empty());
+    }
 
     #[test]
     fn a_picture_has_at_least_one_pixel() {

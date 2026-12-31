@@ -8,7 +8,9 @@ use objc2_vision::{
     VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText, VNRequest,
     VNRequestTextRecognitionLevel,
 };
-use shots_document::{Bitmap, Pixels as _, Rect, SensitiveKind, find_sensitive, rect};
+use shots_document::{
+    Bitmap, Pixels as _, PrivateWords, Rect, SensitiveKind, find_sensitive, point, rect,
+};
 
 use crate::{
     Error,
@@ -17,6 +19,14 @@ use crate::{
 
 /// The number of pixels that a redaction is larger than the text.
 const REDACTION_MARGIN: f32 = 3.;
+/// The largest number of rows that Vision reads at once. Vision finds no text
+/// in the image of a long page.
+const MAX_ROWS: f32 = 3_000.;
+/// The number of rows that two neighboring parts share. A line of text is
+/// complete in one of them.
+const COMMON_ROWS: f32 = 300.;
+/// The largest difference between the positions of a line in two parts.
+const POSITION_TOLERANCE: f32 = 10.;
 
 /// A recognized line of text.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,48 +45,118 @@ pub struct TextLine {
 ///
 /// Returns an error if Vision cannot read the image.
 pub fn recognize_text(image: Arc<Bitmap>) -> Result<Vec<TextLine>, Error> {
-    let area = image.area();
-    let mut lines: Vec<TextLine> = recognize(image)?
-        .iter()
-        .filter_map(|text| {
-            let content = text.string().to_string();
-            let length = content.encode_utf16().count();
-            Some(TextLine {
-                area: area_of(text, NSRange::new(0, length), area)?,
-                text: content,
-            })
+    let mut lines: Vec<TextLine> = recognize(&image)?
+        .into_iter()
+        .map(|line| TextLine {
+            text: line.text.string().to_string(),
+            area: line.area,
         })
         .collect();
     sort_in_reading_order(&mut lines);
     Ok(lines)
 }
 
-/// Returns the areas of the private information in an image.
+/// Returns the areas of the private information and of `words` in an image.
 ///
 /// The function needs up to some seconds. Do not call it on the main thread.
 ///
 /// # Errors
 ///
 /// Returns an error if Vision cannot read the image.
-pub fn find_private_areas(image: Arc<Bitmap>) -> Result<Vec<(Rect, SensitiveKind)>, Error> {
+pub fn find_private_areas(
+    image: Arc<Bitmap>,
+    words: &PrivateWords,
+) -> Result<Vec<(Rect, SensitiveKind)>, Error> {
     let area = image.area();
     let mut found = Vec::new();
-    for text in recognize(image)? {
+    for Line { text, part, .. } in recognize(&image)? {
         let content = text.string().to_string();
-        for (range, kind) in find_sensitive(&content) {
+        for (range, kind) in find_sensitive(&content, words) {
             // Vision counts in UTF-16 units.
             let start = content[..range.start].encode_utf16().count();
             let length = content[range].encode_utf16().count();
-            if let Some(part) = area_of(&text, NSRange::new(start, length), area) {
-                let part = part.expanded(REDACTION_MARGIN).intersection(area);
-                found.push((part, kind));
+            if let Some(private) = area_of(&text, NSRange::new(start, length), part) {
+                let private = private.expanded(REDACTION_MARGIN).intersection(area);
+                found.push((private, kind));
             }
         }
     }
     Ok(found)
 }
 
-fn recognize(image: Arc<Bitmap>) -> Result<Vec<Retained<VNRecognizedText>>, Error> {
+/// A line of text from Vision.
+struct Line<T = Retained<VNRecognizedText>> {
+    text: T,
+    /// The position in the whole image.
+    area: Rect,
+    /// The part of the image that Vision read.
+    part: Rect,
+}
+
+/// Reads the image in parts that are not too high.
+fn recognize(image: &Arc<Bitmap>) -> Result<Vec<Line>, Error> {
+    let mut lines: Vec<Line> = Vec::new();
+    for (part, own) in parts(image.area()) {
+        let content = if part == image.area() {
+            image.clone()
+        } else {
+            Arc::new(image.cropped(part))
+        };
+        let found = recognize_part(content)?.into_iter().filter_map(|text| {
+            let length = text.string().length();
+            let area = area_of(&text, NSRange::new(0, length), part)?;
+            Some(Line { text, area, part })
+        });
+        add_lines(&mut lines, found, own);
+    }
+    Ok(lines)
+}
+
+/// Adds the lines of the next part with a center in `own`, without the lines
+/// that an earlier part also contains.
+fn add_lines<T>(lines: &mut Vec<Line<T>>, found: impl Iterator<Item = Line<T>>, own: Rect) {
+    let earlier = lines.len();
+    for line in found {
+        let center = line.area.center();
+        // The frames of two lines in the same part can overlap.
+        let is_known = || {
+            lines[..earlier]
+                .iter()
+                .any(|line| line.area.contains(center))
+        };
+        if own.contains(center) && !is_known() {
+            lines.push(line);
+        }
+    }
+}
+
+/// Divides an image into parts with common rows. The second area contains the
+/// centers of the lines that are complete in the part.
+fn parts(image: Rect) -> Vec<(Rect, Rect)> {
+    let mut parts = Vec::new();
+    let mut top = image.top();
+    loop {
+        let bottom = (top + MAX_ROWS).min(image.bottom());
+        let row = |row: f32| point(image.left(), row);
+        let part = Rect::from_corners(row(top), point(image.right(), bottom));
+        let margin = COMMON_ROWS / 2. - POSITION_TOLERANCE;
+        let (is_first, is_last) = (top == image.top(), bottom == image.bottom());
+        let own = Rect::from_corners(
+            row(if is_first { top } else { top + margin }),
+            point(
+                image.right(),
+                if is_last { bottom } else { bottom - margin },
+            ),
+        );
+        parts.push((part, own));
+        if is_last {
+            return parts;
+        }
+        top = bottom - COMMON_ROWS;
+    }
+}
+
+fn recognize_part(image: Arc<Bitmap>) -> Result<Vec<Retained<VNRecognizedText>>, Error> {
     let image = cg_image(image)?;
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
@@ -102,8 +182,9 @@ fn recognize(image: Arc<Bitmap>) -> Result<Vec<Retained<VNRecognizedText>>, Erro
         .collect())
 }
 
-/// Returns the position of a part of a text.
-fn area_of(text: &VNRecognizedText, range: NSRange, image: Rect) -> Option<Rect> {
+/// Returns the position of a range of a text. Vision read the area `part` of the
+/// image.
+fn area_of(text: &VNRecognizedText, range: NSRange, part: Rect) -> Option<Rect> {
     // SAFETY: The range is inside the text.
     let observation = unsafe { text.boundingBoxForRange_error(range) }
         .inspect_err(|error| log::warn!("A text has no position: {error}"))
@@ -112,10 +193,10 @@ fn area_of(text: &VNRecognizedText, range: NSRange, image: Rect) -> Option<Rect>
     let area = from_cg_rect(unsafe { observation.boundingBox() });
     // Vision uses shares of the image and an origin in the lower left corner.
     Some(rect(
-        area.left() * image.size.width,
-        (1. - area.bottom()) * image.size.height,
-        area.size.width * image.size.width,
-        area.size.height * image.size.height,
+        part.left() + area.left() * part.size.width,
+        part.top() + (1. - area.bottom()) * part.size.height,
+        area.size.width * part.size.width,
+        area.size.height * part.size.height,
     ))
 }
 
@@ -162,6 +243,51 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_image_has_parts_with_common_rows() {
+        let image = rect(0., 0., 800., 3_000.);
+        assert_eq!(parts(image), [(image, image)]);
+        let parts = parts(rect(0., 0., 800., 6_000.));
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|(part, own)| (part.top(), own.top(), own.bottom(), part.bottom()))
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                (0., 0., 2_860., 3_000.),
+                (2_700., 2_840., 5_560., 5_700.),
+                (5_400., 5_540., 6_000., 6_000.),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_an_earlier_part_can_contain_the_same_line() {
+        let part = rect(0., 0., 800., 3_000.);
+        let line = |text: &'static str, area: Rect| Line { text, area, part };
+        let texts = |lines: &[Line<&'static str>]| -> Vec<&str> {
+            lines.iter().map(|line| line.text).collect()
+        };
+        let mut lines = Vec::new();
+        // The frame of a large text can contain the center of another line.
+        let first = [
+            line("large", rect(0., 2_700., 700., 200.)),
+            line("small", rect(100., 2_780., 90., 20.)),
+        ];
+        add_lines(&mut lines, first.into_iter(), rect(0., 0., 800., 2_860.));
+        assert_eq!(texts(&lines), ["large", "small"]);
+
+        let second = [
+            line("large again", rect(2., 2_742., 700., 200.)),
+            line("next", rect(100., 2_950., 90., 20.)),
+            line("outside", rect(100., 2_800., 90., 20.)),
+        ];
+        let own = rect(0., 2_840., 800., 2_720.);
+        add_lines(&mut lines, second.into_iter(), own);
+        assert_eq!(texts(&lines), ["large", "small", "next"]);
+    }
+
+    #[test]
     fn an_empty_image_is_an_error() {
         let empty = Bitmap::filled(0, 0, [0; 4]);
         assert!(matches!(recognize_text(Arc::new(empty)), Err(Error::Empty)));
@@ -181,6 +307,37 @@ mod tests {
     }
 
     #[test]
+    fn finds_every_address_in_a_tall_image() {
+        const LINES: usize = 150;
+        const LINE_HEIGHT: usize = 100;
+        let canvas = rect(0., 0., 700., (LINES * LINE_HEIGHT) as f32);
+        let mut items = vec![Item::Fill {
+            path: Path::rectangle(canvas, 0.),
+            color: Color::WHITE,
+        }];
+        items.extend((0..LINES).map(|line| {
+            let text = format!("Contact person{line}@example.com for the order {line}");
+            let position = point(40., (line * LINE_HEIGHT) as f32 + 40.);
+            Item::Fill {
+                path: CoreTextShaper::new()
+                    .shape(&text, 26.)
+                    .outline
+                    .translated(position),
+                color: Color::BLACK,
+            }
+        }));
+        let image = Arc::new(render(&items, canvas, 1.).unwrap());
+        let found = find_private_areas(image, &PrivateWords::default()).unwrap();
+        let has_cover = |line: usize| {
+            let position = point(250., (line * LINE_HEIGHT) as f32 + 55.);
+            found.iter().any(|(area, _)| area.contains(position))
+        };
+        let missing: Vec<usize> = (0..LINES).filter(|&line| !has_cover(line)).collect();
+        assert!(missing.is_empty(), "the lines {missing:?} have no cover");
+        assert_eq!(found.len(), LINES, "each address has one cover");
+    }
+
+    #[test]
     fn an_image_without_text_has_no_lines() {
         assert!(recognize_text(picture(&[])).unwrap().is_empty());
     }
@@ -188,13 +345,24 @@ mod tests {
     #[test]
     fn finds_the_position_of_private_information() {
         let image = picture(&[("Contact: jane.doe@example.com today", 20., 100.)]);
-        let found = find_private_areas(image).unwrap();
+        let found = find_private_areas(image, &PrivateWords::default()).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         let (area, kind) = found[0];
         assert_eq!(kind, SensitiveKind::Email);
         // The label and the last word stay visible.
         assert!(area.left() > 120. && area.right() < 620., "{area:?}");
         assert!(area.contains(point(350., 120.)), "{area:?}");
+    }
+
+    #[test]
+    fn finds_the_position_of_the_words_of_the_user() {
+        let image = picture(&[("Contract with ACME for 2027", 20., 100.)]);
+        let words = PrivateWords::from_lines("acme");
+        let found = find_private_areas(image, &words).unwrap();
+        let [(area, SensitiveKind::PrivateWord)] = found.as_slice() else {
+            panic!("the image contains one word of the list: {found:?}");
+        };
+        assert!(area.left() > 180. && area.right() < 360., "{area:?}");
     }
 
     #[test]

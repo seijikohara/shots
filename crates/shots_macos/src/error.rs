@@ -9,6 +9,10 @@ pub enum Error {
     /// ScreenCaptureKit returned an error.
     #[error("the capture failed: {0}")]
     Capture(String),
+    /// The list of apps does not contain this app, so the app cannot exclude its
+    /// own windows from a picture.
+    #[error("macOS did not list Shots, so the image could contain its windows. Try again")]
+    NotListed,
     /// The window does not exist any more.
     #[error("the window is not available any more")]
     NoWindow,

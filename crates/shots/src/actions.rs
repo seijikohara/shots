@@ -42,6 +42,8 @@ actions!(
         CaptureLastArea,
         /// Copies the text in an area.
         CaptureText,
+        /// Takes a screenshot of an area while the user scrolls.
+        CaptureScroll,
         /// Opens an image or a document.
         OpenImage,
         /// Opens the image on the clipboard.
@@ -88,6 +90,8 @@ actions!(
         SaveAs,
         /// Saves a document that stays editable.
         SaveEditable,
+        /// Saves an editable copy without the redacted and cropped parts.
+        SaveWithoutHiddenContent,
         /// Shows the image in a small window above all apps.
         Pin,
         /// Hides email addresses, numbers, and passwords.
@@ -203,6 +207,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, editor),
         KeyBinding::new("shift-cmd-s", SaveAs, editor),
         KeyBinding::new("alt-cmd-s", SaveEditable, editor),
+        KeyBinding::new("alt-shift-cmd-s", SaveWithoutHiddenContent, editor),
         KeyBinding::new("shift-cmd-c", CopyImage, editor),
         KeyBinding::new("cmd-p", Pin, editor),
         KeyBinding::new("shift-cmd-x", RedactPrivateText, editor),
@@ -299,6 +304,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Capture Display", CaptureDisplay),
                 MenuItem::action("Capture Last Area", CaptureLastArea),
                 MenuItem::action("Copy Text from the Screen", CaptureText),
+                MenuItem::action("Capture While You Scroll", CaptureScroll),
                 MenuItem::separator(),
                 MenuItem::action("New from Clipboard", NewFromClipboard),
                 MenuItem::action("Open…", OpenImage),
@@ -306,6 +312,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Save Editable Document…", SaveEditable),
+                MenuItem::action(
+                    "Save a Copy without the Hidden Content…",
+                    SaveWithoutHiddenContent,
+                ),
                 MenuItem::separator(),
                 MenuItem::action("Close", CloseWindow),
             ],

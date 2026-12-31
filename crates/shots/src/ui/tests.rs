@@ -3,8 +3,8 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, Entity, HeadlessAppContext, Modifiers, MouseButton, NoopTextSystem, Pixels, Point,
-    TestAppContext, VisualTestContext, point, px, size,
+    App, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton, NoopTextSystem,
+    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
@@ -15,11 +15,11 @@ use crate::{
     fixtures,
     login_item::fake::FakeLoginItem,
     output::Job,
-    settings::{FileFormat, Resolution, Settings},
+    settings::{FileFormat, Resolution, Settings, Storage},
     theme::Theme,
     ui::{
         editor::Editor,
-        preferences::{LOGIN_ITEM_NAME, Preferences},
+        preferences::{LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
 };
 
@@ -37,6 +37,7 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 fn init(cx: &mut App) {
     cx.set_global(Theme::dark());
     cx.set_global(Settings::default());
+    cx.set_global(Storage(|_, _| {}));
     actions::init(cx);
 }
 
@@ -650,8 +651,20 @@ fn open_settings(
     Entity<Preferences>,
     &mut VisualTestContext,
 ) {
+    open_settings_with_size(WINDOW, item, cx)
+}
+
+fn open_settings_with_size(
+    size: gpui::Size<Pixels>,
+    item: FakeLoginItem,
+    cx: &mut TestAppContext,
+) -> (
+    Rc<FakeLoginItem>,
+    Entity<Preferences>,
+    &mut VisualTestContext,
+) {
     cx.update(init);
-    let window = cx.open_window(WINDOW, Preferences::new);
+    let window = cx.open_window(size, Preferences::new);
     let preferences = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     let item = Rc::new(item);
@@ -692,6 +705,50 @@ fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     click_login_item(false, cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
     assert_eq!(*item.calls.borrow(), ["add", "remove"]);
+}
+
+/// The settings on a display that is too small for the whole content.
+const SMALL_SETTINGS: gpui::Size<Pixels> = size(px(520.), px(400.));
+
+#[gpui::test]
+fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
+    let item = FakeLoginItem::default();
+    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    assert!(options.top() > SMALL_SETTINGS.height);
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(100.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-1_000.))),
+        ..ScrollEvent::default()
+    });
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    assert!(options.bottom() < SMALL_SETTINGS.height);
+    click_login_item(true, cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+}
+
+#[gpui::test]
+fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppContext) {
+    let item = FakeLoginItem::default();
+    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds(LOGIN_ITEM_NAME).unwrap().top();
+    assert!(top(cx) > SMALL_SETTINGS.height);
+    // Only an active window reports a movement of the focus.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    // The options of the login item are the last controls.
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert!(top(cx) < SMALL_SETTINGS.height);
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    // The first control follows the last one.
+    cx.simulate_keystrokes("tab tab");
+    assert!(top(cx) > SMALL_SETTINGS.height);
 }
 
 #[gpui::test]
@@ -751,6 +808,78 @@ fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
     let (_, saved) = crate::output::load(&file).unwrap();
     assert_eq!(saved, drawn);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-clean", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.shots");
+    let (editor, cx) = open_file(State::default(), Some(file.clone()), cx);
+    cx.executor().allow_parking();
+    let save = |name: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("alt-shift-cmd-s");
+        cx.simulate_new_path_selection(|_| Some(folder.join(name)));
+        cx.run_until_parked();
+        let notice = editor.read_with(cx, |editor, _| editor.notice.clone());
+        notice.unwrap().to_string()
+    };
+    cx.simulate_keystrokes("x");
+    drag(cx, at(100., 100.), at(300., 200.));
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    let original = std::fs::read(&file).unwrap();
+
+    let notice = save("copy", cx);
+    assert_eq!(notice, "Saved copy.shots without the hidden content");
+    let (_, copy) = crate::output::load(&folder.join("copy.shots")).unwrap();
+    assert_eq!(
+        copy,
+        State::default(),
+        "the redaction is a part of the image"
+    );
+
+    // Another change stays in the editor only.
+    cx.simulate_keystrokes("r");
+    drag(cx, at(320., 100.), at(400., 200.));
+    let notice = save("PLAN.shots", cx);
+    let error = "Error: the file is the open document. Choose another name";
+    assert_eq!(notice, error);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    save("copy.shots", cx);
+    assert_eq!(state(&editor, cx).annotations.len(), 2);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the document has unsaved changes");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("shots-test-{}-edge", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (editor, cx) = open(State::default(), cx);
+    cx.executor().allow_parking();
+    let save = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("alt-shift-cmd-s");
+        cx.simulate_new_path_selection(|_| Some(folder.join("copy.shots")));
+        cx.run_until_parked();
+        let notice = editor.read_with(cx, |editor, _| editor.notice.clone());
+        notice.unwrap().to_string()
+    };
+    cx.simulate_keystrokes("t");
+    cx.simulate_click(at(150., 100.), Modifiers::default());
+    cx.simulate_input("confidential");
+    cx.simulate_keystrokes("escape");
+    let saved = "Saved copy.shots without the hidden content";
+    assert_eq!(save(cx), saved);
+
+    cx.simulate_keystrokes("c");
+    drag(cx, at(170., 50.), at(400., 200.));
+    cx.simulate_keystrokes("enter");
+    let warning = "A text at the edge stays complete in the copy";
+    assert_eq!(save(cx), format!("{warning}. {saved}"));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -821,4 +950,56 @@ fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
     drag(cx, at(100., 50.), at(105., 54.));
     cx.simulate_keystrokes("enter");
     assert_eq!(state(&editor, cx).crop, None);
+}
+
+// The private words
+
+fn private_words(cx: &VisualTestContext) -> Vec<String> {
+    let words = cx.read_global(|settings: &Settings, _| settings.private_words.clone());
+    words.iter().map(str::to_owned).collect()
+}
+
+#[gpui::test]
+fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    let note = |cx: &VisualTestContext| {
+        preferences.read_with(cx, |preferences, _| preferences.words_note.clone())
+    };
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+    cx.simulate_input("Project Falcom");
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("n");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Project Falcon"]);
+
+    // The field is empty and still has the keyboard focus.
+    cx.simulate_input("ＡＣＭＥ");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Project Falcon", "ＡＣＭＥ"]);
+    assert_eq!(note(cx), None);
+
+    cx.simulate_input("acme");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx).len(), 2);
+    assert_eq!(note(cx).as_deref(), Some("The list already contains acme."));
+    // The user can correct the text.
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(note(cx), None);
+
+    let first = cx.debug_bounds("Remove Project Falcon").unwrap();
+    cx.simulate_click(first.center(), Modifiers::default());
+    assert_eq!(private_words(cx), ["ＡＣＭＥ"]);
+}
+
+#[gpui::test]
+fn a_field_has_one_line(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_settings(FakeLoginItem::default(), cx);
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Blue\nHeron\n".to_owned()));
+    // The menu sends the commands for annotations.
+    cx.dispatch_action(Paste);
+    cx.simulate_keystrokes("left shift-left cmd-x cmd-left cmd-v enter");
+    assert_eq!(private_words(cx), ["oBlue Hern"]);
 }

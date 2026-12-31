@@ -26,11 +26,12 @@ enum Command {
 }
 
 impl Command {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Capture(CaptureKind::Area),
         Self::Capture(CaptureKind::Display),
         Self::Capture(CaptureKind::LastArea),
         Self::Capture(CaptureKind::Text),
+        Self::Capture(CaptureKind::Scroll),
         Self::CaptureLater,
         Self::OpenClipboard,
         Self::OpenFile,

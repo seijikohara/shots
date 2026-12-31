@@ -17,11 +17,21 @@ use crate::{
 };
 
 const SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(64.));
+/// The size for an error or a warning, which can have six lines.
+pub const ERROR_SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(152.));
 /// The distance to the lower edge of the display.
 const MARGIN: gpui::Pixels = px(110.);
 const DURATION: Duration = Duration::from_secs(3);
 /// The user needs more time to read an error.
 const ERROR_DURATION: Duration = Duration::from_secs(8);
+
+/// The space and the time for a message.
+#[derive(Clone, Copy)]
+enum Length {
+    Short,
+    /// The message contains an error or a warning.
+    Long,
+}
 
 /// The current message.
 #[derive(Default)]
@@ -32,28 +42,55 @@ struct Current {
 
 impl Global for Current {}
 
-struct Toast {
+/// The window with a message.
+pub struct Toast {
     message: SharedString,
     /// A click shows this file in the Finder.
     file: Option<PathBuf>,
 }
 
-/// Shows a message for some seconds.
-pub fn show(message: impl Into<SharedString>, cx: &mut App) {
-    open(message.into(), None, DURATION, cx);
+impl Toast {
+    pub fn new(message: SharedString, file: Option<PathBuf>) -> Self {
+        Self { message, file }
+    }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.message
+    }
 }
 
-/// Shows that the app wrote a file.
-pub fn show_file(file: PathBuf, cx: &mut App) {
+/// Shows a message for some seconds.
+pub fn show(message: impl Into<SharedString>, cx: &mut App) {
+    open(message.into(), None, Length::Short, cx);
+}
+
+/// Shows a message, and a warning after it.
+pub fn show_with_warning(message: &str, warning: Option<&str>, cx: &mut App) {
+    let (message, length) = add_warning(message, warning);
+    open(message, None, length, cx);
+}
+
+/// Shows that the app wrote a file, and a warning after it.
+pub fn show_file(file: PathBuf, warning: Option<&str>, cx: &mut App) {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let message = format!("Saved {name}. Click to show it in the Finder");
-    open(message.into(), Some(file), DURATION, cx);
+    let (message, length) = add_warning(&message, warning);
+    open(message, Some(file), length, cx);
+}
+
+/// Returns the whole text and its length.
+fn add_warning(message: &str, warning: Option<&str>) -> (SharedString, Length) {
+    match warning {
+        Some(warning) => (format!("{message}. {warning}").into(), Length::Long),
+        None => (message.to_owned().into(), Length::Short),
+    }
 }
 
 /// Shows why a command failed.
 pub fn show_error(error: &(impl Display + ?Sized), cx: &mut App) {
     log::error!("{error}");
-    open(error.to_string().into(), None, ERROR_DURATION, cx);
+    open(error.to_string().into(), None, Length::Long, cx);
 }
 
 /// Shows how to take a screenshot. The app has no window after the start.
@@ -89,16 +126,20 @@ pub fn dismiss(cx: &mut App) -> bool {
     true
 }
 
-fn open(message: SharedString, file: Option<PathBuf>, duration: Duration, cx: &mut App) {
+fn open(message: SharedString, file: Option<PathBuf>, length: Length, cx: &mut App) {
+    let (size, duration) = match length {
+        Length::Short => (SIZE, DURATION),
+        Length::Long => (ERROR_SIZE, ERROR_DURATION),
+    };
     dismiss(cx);
     let display_id = windows::display_with_pointer(cx);
     let display = windows::display_size(display_id, cx);
     let origin = point(
-        (display.width - SIZE.width) / 2.,
-        display.height - SIZE.height - MARGIN,
+        (display.width - size.width) / 2.,
+        display.height - size.height - MARGIN,
     );
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, SIZE))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
         titlebar: None,
         kind: WindowKind::PopUp,
         display_id,
@@ -108,7 +149,7 @@ fn open(message: SharedString, file: Option<PathBuf>, duration: Duration, cx: &m
         window_background: WindowBackgroundAppearance::Transparent,
         ..WindowOptions::default()
     };
-    let window = cx.open_window(options, |_, cx| cx.new(|_| Toast { message, file }));
+    let window = cx.open_window(options, |_, cx| cx.new(|_| Toast::new(message, file)));
     let task = cx.spawn(async move |cx| {
         let window = match window.await {
             Ok(window) => window,

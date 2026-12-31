@@ -39,6 +39,8 @@ pub enum OutputError {
     Description(#[from] serde_json::Error),
     #[error(transparent)]
     Document(#[from] shots_document::ReadError),
+    #[error("the file is the open document. Choose another name")]
+    OpenDocument,
     #[error("files with the extension `{0}` are not supported")]
     UnknownExtension(String),
 }
@@ -93,6 +95,29 @@ impl Job {
             state: self.state.clone(),
         };
         Ok(write_file(&contents, &png)?)
+    }
+
+    /// Returns an editable copy in which the hidden parts are missing. The
+    /// redactions are a part of its image, and the image ends at the crop.
+    #[must_use]
+    pub fn without_hidden_content(&self) -> Self {
+        let (image, state) = Composer::new().without_hidden_content(
+            &self.state,
+            &self.picture,
+            &CoreTextShaper::new(),
+        );
+        Self {
+            picture: Picture::new(image, self.picture.scale()),
+            state,
+            resolution: self.resolution,
+        }
+    }
+
+    /// Returns whether an editable document would contain the hidden part of a
+    /// text at the edge.
+    pub fn has_cut_text(&self) -> bool {
+        self.state
+            .has_cut_text(self.picture.size(), &CoreTextShaper::new())
     }
 
     /// Writes the document to `file`. The extension selects the format.
@@ -174,6 +199,11 @@ pub fn with_known_extension(file: PathBuf, extension: &str) -> PathBuf {
 pub fn is_document(file: &Path) -> bool {
     file.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(DOCUMENT_EXTENSION))
+}
+
+/// Returns whether both paths lead to the same existing file.
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Replaces a file. A failure does not damage the old file.
@@ -279,7 +309,7 @@ pub fn remove_drag_files() {
 mod tests {
     use std::sync::Arc;
 
-    use shots_document::{Annotation, AnnotationId, Color, Method, Shape, Style, rect};
+    use shots_document::{Annotation, AnnotationId, Color, Method, Shape, Style, point, rect};
 
     use super::*;
 
@@ -342,6 +372,95 @@ mod tests {
         assert_eq!(state, job.state);
         assert_eq!(picture.scale(), 2.);
         assert_eq!(picture.pixel(5, 5), Some(SECRET));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn annotation(id: u64, shape: Shape) -> Arc<Annotation> {
+        let style = Style {
+            color: Color::WHITE,
+            ..job(Resolution::Full).state.annotations[0].style
+        };
+        Arc::new(Annotation {
+            id: AnnotationId(id),
+            shape,
+            style,
+        })
+    }
+
+    fn text(id: u64, x: f32, content: &str) -> Arc<Annotation> {
+        annotation(
+            id,
+            Shape::Text {
+                origin: point(x, 32.),
+                text: content.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_copy_without_the_hidden_content_has_no_original_pixels() {
+        let folder = folder("clean");
+        let file = folder.join("clean.shots");
+        // Every row has the secret color outside the crop and in the redaction.
+        let mut bitmap = Bitmap::filled(200, 100, SECRET);
+        for (index, pixel) in bitmap.bytes_mut().chunks_mut(4).enumerate() {
+            let (x, y) = (index % 200, index / 200);
+            let is_public = (50..150).contains(&x) && (20..80).contains(&y);
+            let is_redacted = (60..90).contains(&x) && (30..50).contains(&y);
+            if is_public && !is_redacted {
+                pixel.copy_from_slice(&[200, x as u8, y as u8, 255]);
+            }
+        }
+        let redaction = Shape::Redaction {
+            area: rect(60., 30., 30., 20.),
+            method: Method::Cover,
+        };
+        let job = Job {
+            picture: Picture::new(bitmap, 2.),
+            state: State {
+                annotations: vec![
+                    annotation(1, redaction),
+                    text(2, 100., "public"),
+                    text(3, 170., "confidential"),
+                ],
+                crop: Some(rect(50., 20., 100., 60.)),
+                ..State::default()
+            },
+            resolution: Resolution::Full,
+        };
+        let copy = job.without_hidden_content();
+        copy.save(&file).unwrap();
+
+        let content = std::fs::read(&file).unwrap();
+        let has = |text: &str| {
+            content
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        };
+        assert!(has("public") && !has("confidential") && !has("Redaction"));
+        let (picture, state) = load(&file).unwrap();
+        assert_eq!((picture.width(), picture.height()), (100, 60));
+        assert_eq!(picture.scale(), 2.);
+        assert!(picture.bytes().chunks(4).all(|pixel| pixel != SECRET));
+        assert_eq!(picture.pixel(15, 15), Some(Color::WHITE.to_bgra()));
+        // The other annotations are still objects at the same place.
+        let [annotation] = state.annotations.as_slice() else {
+            panic!("the copy has one annotation: {state:?}");
+        };
+        let moved =
+            matches!(annotation.shape, Shape::Text { origin, .. } if origin == point(50., 12.));
+        assert!(moved, "{annotation:?}");
+        assert_eq!(state.crop, None);
+        // Both documents create the same image.
+        let copy = Job {
+            picture,
+            state,
+            ..job.clone()
+        };
+        assert_eq!(
+            copy.render().unwrap().0.bytes(),
+            job.render().unwrap().0.bytes()
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 

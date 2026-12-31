@@ -52,7 +52,8 @@ pub struct Document {
     redo: Vec<State>,
     /// The state before the current [transaction](Self::begin).
     checkpoint: Option<State>,
-    saved: State,
+    /// The state in the file, or `None` if only the app has the image.
+    saved: Option<State>,
     next_id: u64,
 }
 
@@ -73,7 +74,7 @@ impl Document {
         Self {
             size,
             next_id: state.annotations.len() as u64 + 1,
-            saved: state.clone(),
+            saved: Some(state.clone()),
             state,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -232,12 +233,23 @@ impl Document {
 
     /// Returns whether the state is different from the last saved state.
     pub fn is_modified(&self) -> bool {
-        self.state != self.saved
+        self.saved.as_ref() != Some(&self.state)
+    }
+
+    /// Returns whether another place than the app has the image.
+    pub const fn is_saved(&self) -> bool {
+        self.saved.is_some()
     }
 
     /// Remembers that the file contains the given state.
     pub fn mark_saved(&mut self, state: State) {
-        self.saved = state;
+        self.saved = Some(state);
+    }
+
+    /// Remembers that only the app has the image. The document is then modified
+    /// even without an annotation.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
     }
 
     /// Adds an annotation above the others and returns its identifier.
@@ -386,6 +398,26 @@ impl State {
     pub fn canvas(&self, size: Size) -> Rect {
         let padding = self.backdrop.map_or(0., |backdrop| backdrop.padding);
         self.visible_area(size).expanded(padding)
+    }
+
+    /// Returns whether a part of a text is outside the canvas of an image with
+    /// the given size. The document still contains the whole text.
+    pub fn has_cut_text(&self, size: Size, shaper: &dyn TextShaper) -> bool {
+        let canvas = self.canvas(size);
+        let is_inside = |area: Rect| canvas.contains(area.origin) && canvas.contains(area.corner());
+        self.annotations
+            .iter()
+            .filter(|annotation| matches!(annotation.shape, Shape::Text { .. }))
+            .any(|annotation| {
+                let mut letters = Annotation::clone(annotation);
+                // The background and the border contain no information.
+                letters.style.filled = false;
+                letters.style.outlined = false;
+                scene::draw(&letters, shaper)
+                    .iter()
+                    .filter_map(Item::bounds)
+                    .any(|area| !is_inside(area))
+            })
     }
 
     /// Returns the areas that stay bright.
@@ -556,6 +588,43 @@ mod tests {
 
     fn document() -> Document {
         Document::new(size(200., 100.))
+    }
+
+    #[test]
+    fn a_text_at_the_edge_is_cut() {
+        let image = size(200., 100.);
+        let style = Style {
+            filled: true,
+            ..STYLE
+        };
+        // The text is 24 pixels wide and 24 pixels high.
+        for (x, y, is_cut) in [
+            (0., 0., false),
+            (176., 76., false),
+            (177., 50., true),
+            (50., 77., true),
+            (-1., 50., true),
+        ] {
+            let mut document = document();
+            let text = Shape::Text {
+                origin: point(x, y),
+                text: "ab".into(),
+            };
+            document.add(text, style);
+            let mut state = document.state().clone();
+            assert_eq!(state.has_cut_text(image, &Boxes), is_cut, "{x}, {y}");
+            state.backdrop = Some(Backdrop {
+                fill: crate::Fill::PRESETS[0],
+                padding: 1.,
+                corner_radius: 0.,
+                shadow: false,
+            });
+            assert!(!state.has_cut_text(image, &Boxes), "{x}, {y}");
+        }
+        let mut document = document();
+        let (start, end) = (point(-10., 0.), point(10., 0.));
+        document.add(Shape::Line { start, end }, STYLE);
+        assert!(!document.state().has_cut_text(image, &Boxes));
     }
 
     fn line(y: f32) -> Shape {
