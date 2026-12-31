@@ -3,16 +3,22 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Context, FocusHandle, Render, Subscription, Task, Window, component::ActiveTheme as _,
-    div, prelude::*, px, size,
+    App, Context, FocusHandle, Render, Subscription, Task, Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+    },
+    div,
+    prelude::*,
+    px, size,
 };
 use shots_macos::{has_screen_access, open_screen_access_settings, request_screen_access};
 
 use crate::{
     assets::IconName,
-    theme::follow_appearance,
+    theme::{BODY, TITLE, follow_appearance},
     ui::{
-        components::{Button, close_window, window_root},
+        components::{close_window, window_root},
         toast,
     },
     windows,
@@ -93,10 +99,10 @@ impl Render for Permission {
             .flex_col()
             .gap_3()
             .p_6()
-            .text_size(px(13.))
+            .text_size(BODY)
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(TITLE)
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Shots needs access to the screen"),
             )
@@ -112,13 +118,18 @@ impl Render for Permission {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("restart", "Restart Shots")
+                        Button::new("restart")
+                            .label("Restart Shots")
+                            .outline()
+                            .small()
                             .on_click(|_, _, cx| windows::restart(cx)),
                     )
                     .child(
-                        Button::new("open-settings", "Open System Settings")
-                            .icon(IconName::Shield)
+                        Button::new("open-settings")
+                            .label("Open System Settings")
+                            .icon(Icon::new(IconName::Shield))
                             .primary()
+                            .small()
                             .on_click(|_, _, _| open_screen_access_settings()),
                     ),
             )

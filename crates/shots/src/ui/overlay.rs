@@ -16,7 +16,7 @@ use crate::{
     capture,
     painter::{View, hsla, paint_image},
     picture::Picture,
-    theme::{guide, tabular_digits},
+    theme::{BODY, CAPTION, guide, tabular_digits},
     ui::{
         components::floating,
         marks::{paint_crop_marks, paint_frame, paint_shade},
@@ -294,6 +294,9 @@ fn close(selection: &Entity<Selection>, cx: &mut App) {
 }
 
 /// The window on one display.
+///
+/// The app draws the whole view, because the library has no component for a
+/// selection on top of the screen.
 pub struct Overlay {
     selection: Entity<Selection>,
     index: usize,
@@ -470,7 +473,7 @@ impl Overlay {
                 .shadow_none()
                 .px_2()
                 .rounded_full()
-                .text_size(px(12.))
+                .text_size(CAPTION)
                 .font_features(tabular_digits())
                 .child(text)
         };
@@ -611,7 +614,7 @@ impl Render for Overlay {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(floating(cx).px_3().py_1p5().text_size(px(13.)).child(hint)),
+                        .child(floating(cx).px_3().py_1p5().text_size(BODY).child(hint)),
                 )
             })
     }

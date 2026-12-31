@@ -11,6 +11,7 @@ use shots_macos::{NativeWindow, TextLine, reveal_in_finder};
 
 use crate::{
     settings::{CaptureKind, Settings},
+    theme::BODY,
     ui::{components::floating, editor::count},
     windows,
 };
@@ -42,6 +43,9 @@ struct Current {
 impl Global for Current {}
 
 /// The window with a message.
+///
+/// The app draws the message, because the notifications of the library appear
+/// only inside a window of the app.
 pub struct Toast {
     message: SharedString,
     /// A click shows this file in the Finder.
@@ -192,7 +196,7 @@ impl Render for Toast {
                     .max_w(SIZE.width - px(32.))
                     .px_4()
                     .py_2()
-                    .text_size(px(13.))
+                    .text_size(BODY)
                     .child(self.message.clone()),
             )
     }

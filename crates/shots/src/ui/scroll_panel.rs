@@ -2,8 +2,14 @@
 
 use gpui_kit::{
     App, Bounds, Context, DisplayId, Pixels, Point, Render, Size, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    prelude::*, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    component::{
+        Sizable as _,
+        button::{Button, ButtonVariants as _},
+    },
+    div, point,
+    prelude::*,
+    px, size,
 };
 use shots_document::Unclear;
 use shots_macos::NativeWindow;
@@ -11,8 +17,8 @@ use shots_macos::NativeWindow;
 use crate::{
     capture,
     scroll::Status,
-    theme::tabular_digits,
-    ui::components::{Button, floating},
+    theme::{BODY, tabular_digits},
+    ui::components::floating,
     windows,
 };
 
@@ -24,6 +30,9 @@ const MARGIN: Pixels = px(8.);
 const MENU_BAR: Pixels = px(38.);
 
 /// The state of a capture while the user scrolls.
+///
+/// The app draws the panel, because the notifications of the library appear only
+/// inside a window of the app.
 pub struct ScrollPanel {
     status: Status,
 }
@@ -113,7 +122,7 @@ impl Render for ScrollPanel {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(13.))
+            .text_size(BODY)
             .child(
                 floating(cx)
                     .flex()
@@ -131,16 +140,24 @@ impl Render for ScrollPanel {
                             .font_features(tabular_digits())
                             .child(text),
                     )
-                    .child(div().debug_selector(|| "scroll-cancel".to_owned()).child(
-                        Button::new("cancel", "Cancel").on_click(|_, window, cx| {
-                            window.remove_window();
-                            cx.defer(capture::cancel);
-                        }),
-                    ))
+                    .child(
+                        div().debug_selector(|| "scroll-cancel".to_owned()).child(
+                            Button::new("cancel")
+                                .label("Cancel")
+                                .outline()
+                                .small()
+                                .on_click(|_, window, cx| {
+                                    window.remove_window();
+                                    cx.defer(capture::cancel);
+                                }),
+                        ),
+                    )
                     .child(
                         div().debug_selector(|| "scroll-done".to_owned()).child(
-                            Button::new("done", "Done")
+                            Button::new("done")
+                                .label("Done")
                                 .primary()
+                                .small()
                                 .on_click(|_, _, cx| capture::finish_scroll(cx)),
                         ),
                     ),

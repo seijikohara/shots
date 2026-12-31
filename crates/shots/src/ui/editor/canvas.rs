@@ -1,4 +1,7 @@
 //! Draws the screenshot, the annotations, and the guides.
+//!
+//! The library has no component for an image with annotations, so the app paints
+//! them.
 
 use gpui_kit::{
     Bounds, ContentMask, Context, ElementInputHandler, IntoElement, PinchEvent, Pixels,
