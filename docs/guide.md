@@ -326,7 +326,7 @@ Bold values are the defaults:
 2. Press the keys. The keys must contain <kbd>⌘</kbd>, <kbd>⌃</kbd>, or <kbd>⌥</kbd>, except for a function key.
 
 - **Remove:** To remove the shortcut, press <kbd>⌫</kbd> instead of the keys.
-- **Cancel:** To keep the shortcut, press <kbd>Esc</kbd> instead of the keys.
+- **Cancel:** To keep the shortcut, press <kbd>Esc</kbd> instead of the keys, or select another page.
 - **Used keys:** If another command of Shots uses the keys, the other command loses its shortcut.
 
 ### Private words

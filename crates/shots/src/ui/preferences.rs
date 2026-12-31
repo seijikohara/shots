@@ -57,16 +57,16 @@ pub struct Preferences {
     /// The selected page.
     pages: Entity<SettingsState>,
     /// The command that waits for a new shortcut.
-    recording: Option<CaptureKind>,
+    pub(super) recording: Option<CaptureKind>,
     pub(super) login_item: Rc<dyn LoginItem>,
     /// The status of the login item when the window last read it.
     pub(super) login_status: LoginItemStatus,
     /// The reason why the last change of the login item failed.
     pub(super) login_error: Option<SharedString>,
-    word_field: Entity<InputState>,
+    pub(super) word_field: Entity<InputState>,
     /// The word in the field that the list already contains.
     known_word: Option<String>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 /// Shows the window with the settings.
@@ -80,9 +80,9 @@ impl Preferences {
         focus.focus(window, cx);
         let word_field =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name of a customer or a project"));
+        let pages = cx.new(|cx| SettingsState::new(window, cx));
         Self {
             focus,
-            pages: cx.new(|cx| SettingsState::new(window, cx)),
             recording: None,
             login_status: MainApp.status(),
             login_item: Rc::new(MainApp),
@@ -98,6 +98,8 @@ impl Preferences {
                         InputEvent::Focus | InputEvent::Blur => {}
                     },
                 ),
+                // Another page hides the shortcut, and its fields need the keys.
+                cx.observe(&pages, |this, _, cx| this.stop_recording(cx)),
                 follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
                 cx.observe_window_activation(window, |this, window, cx| {
@@ -115,6 +117,7 @@ impl Preferences {
                     }
                 }),
             ],
+            pages,
             word_field,
         }
     }

@@ -793,6 +793,65 @@ fn a_shortcut_waits_for_the_keys(cx: &mut TestAppContext) {
     assert_eq!(name(cx), Some(format!("{label}: None")));
 }
 
+/// Clicks the name of a page in the list on the left side.
+fn click_page(page: usize, cx: &mut VisualTestContext) {
+    const FIRST: f32 = 30.;
+    const HEIGHT: f32 = 32.;
+    let position = point(px(60.), px(FIRST + HEIGHT * page as f32));
+    cx.simulate_click(position, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn another_page_ends_the_recording_of_a_shortcut(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let recording =
+        |cx: &VisualTestContext| preferences.read_with(cx, |preferences, _| preferences.recording);
+    let text = |cx: &VisualTestContext| {
+        preferences.read_with(cx, |preferences, cx| {
+            preferences.word_field.read(cx).value().to_string()
+        })
+    };
+    let first = shortcut(cx);
+    assert!(first.is_some());
+    click_page(2, cx);
+    click(CaptureKind::Area.label(), cx);
+    assert_eq!(recording(cx), Some(CaptureKind::Area));
+    click_page(4, cx);
+    click_word_field(cx);
+    cx.simulate_input("ab");
+    assert_eq!(text(cx), "ab");
+    press("backspace", cx);
+    assert_eq!(text(cx), "a");
+    assert_eq!(recording(cx), None);
+    assert_eq!(shortcut(cx), first);
+}
+
+#[gpui_kit::test]
+fn a_closed_window_ends_the_recording_of_a_shortcut(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let first = shortcut(cx);
+    click_page(2, cx);
+    click(CaptureKind::Area.label(), cx);
+    cx.dispatch_action(CloseWindow);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0);
+    // The view enables the shortcuts again when the app releases it.
+    let view = preferences.downgrade();
+    drop(preferences);
+    cx.run_until_parked();
+    assert!(view.upgrade().is_none());
+    assert_eq!(shortcut(cx), first);
+}
+
 #[gpui_kit::test]
 fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
     let item = FakeLoginItem {
