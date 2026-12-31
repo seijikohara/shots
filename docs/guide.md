@@ -93,7 +93,10 @@ Shots can end a capture before you click **Done**. A message shows the reason:
 | macOS does not provide the next picture. | Shots keeps the image. | Start again. |
 | macOS does not list Shots, so Shots cannot exclude its own windows from the image. | Shots creates no image. | Start again. |
 
-If the settings select **Copy** or **Save** and the output fails, the image opens in the editor. A message shows the reason. The editor asks before the window closes, because no other copy of the image exists.
+If the settings select **Copy** or **Save** and the output fails, the image opens in the editor:
+
+- A message shows the reason.
+- The editor asks before the window closes, because no other copy of the image exists.
 
 #### Check the image of a long page
 
