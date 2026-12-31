@@ -1,6 +1,6 @@
 //! Joins the pictures of a scrolling area to one tall image.
 //!
-//! The functions compare the average brightness of small blocks in each row.
+//! The functions compare the average brightness of small cells in each row.
 //! The exact pixels decide only which content is a part of the image.
 
 use std::ops::Range;
@@ -13,52 +13,60 @@ const MAX_HEIGHT: usize = 15_000;
 /// The largest number of pixels. The image then needs 256 MB of memory.
 const MAX_PIXELS: usize = 64 * 1024 * 1024;
 
-/// The number of blocks in a row.
-const BLOCKS: usize = 32;
-/// The number of blocks at the right edge that can contain a scrollbar.
-const SCROLLBAR_BLOCKS: usize = 2;
-/// The number of steps between two levels of brightness.
-const LEVEL: u16 = 16;
-/// The largest difference between two equal blocks. macOS can draw a letter
-/// differently at another position.
-const TOLERANCE: u16 = 3 * LEVEL / 2;
-/// A block with a smaller difference to the row above is a part of an area
-/// without content. It does not show a movement.
-const MIN_EDGE: u16 = 3 * LEVEL;
-/// The number of changed rows that show a movement. A blinking insertion point
-/// changes fewer rows.
-const MIN_ROWS: usize = 8;
-/// The largest part of the blocks without a match. A bar above the content and
-/// an animation cause differences.
-const MAX_ERROR_RATE: f32 = 0.5;
-/// The number of blocks in the first and fast comparison.
-const SAMPLES: usize = 512;
-/// A comparison of fewer blocks is not reliable.
-const MIN_SAMPLES: usize = 32;
-const MAX_SAMPLE_ERROR_RATE: f32 = 0.65;
-/// The number of blocks by which the best position must be better.
-const MIN_DIFFERENCE: f32 = 4.;
-/// The number of pictures without a clear position that end the image. An
-/// animation can hide the position for a moment.
-const MAX_MISSES: usize = 3;
-
-/// The width of the smallest part that comes from one picture, in pixels.
+/// The width of a cell in pixels. A cell is the smallest part that comes from
+/// one picture. In wider cells, the average hides another digit.
 const CELL: usize = 8;
 const CELL_LENGTH: usize = CELL * BYTES_PER_PIXEL;
+/// The width of the largest scrollbar in pixels, which is 16 points.
+const SCROLLBAR_WIDTH: usize = 32;
+/// The number of steps between two levels of brightness.
+const LEVEL: u16 = 16;
+/// The largest difference between two equal cells. macOS can draw a letter
+/// differently at another position.
+const TOLERANCE: u16 = 4 * LEVEL;
+/// A cell with a smaller difference to the cell above is a part of an area
+/// without content. It does not show a movement. A mark below the pointer
+/// changes the differences by a smaller value.
+const MIN_EDGE: u16 = 8 * LEVEL;
+/// The number of rows with content that show a position.
+const MIN_ROWS: usize = 8;
+/// The largest part of the moved cells without a match. A bar above the content
+/// causes differences.
+const MAX_ERROR_RATE: f32 = 0.5;
+/// The number of cells in the first and fast comparison.
+const SAMPLES: usize = 512;
+/// A comparison of fewer cells is not reliable.
+const MIN_SAMPLES: usize = 32;
+const MAX_SAMPLE_ERROR_RATE: f32 = 0.65;
+/// The largest part of the rows with a difference at a correct position.
+///
+/// The limit is below the values of the wrong positions. The values come from
+/// drawn pages in areas from 300 × 250 to 3,800 × 2,000 pixels:
+///
+/// | Position | Content | Different rows |
+/// | --- | --- | --- |
+/// | Correct | All pages | 0 % |
+/// | Correct | A light mark below the pointer | At most 5.3 % |
+/// | Wrong | File lists, logs, and texts | At least 66.7 % |
+/// | Wrong | Tables with other numbers | At least 24.6 % |
+/// | Wrong | Cards with other titles | At least 13.8 % |
+/// | Wrong | Large posts, if a title is in the common part | At least 3.3 % |
+const MAX_DIFFERENT_ROWS: f32 = 0.02;
+/// The largest movement as a part of the height between the bars. A smaller
+/// common part can consist of content that every card contains.
+const MAX_MOVEMENT: f32 = 0.5;
+/// The largest height of an animation that does not hide the position, as a part
+/// of the height.
+const MAX_ANIMATION: f32 = 1. / 3.;
+
 /// The number of votes of a row in the middle of a picture.
 const MAX_WEIGHT: f32 = 1_000.;
 /// The number of votes for content that never changes.
 const FINAL: u16 = u16::MAX;
 
-/// Explains why the pictures do not become longer.
+/// Explains why the image cannot become longer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StitchError {
-    /// The last pictures have no common part with the image.
-    #[error("the content moved too far between two pictures. Scroll more slowly")]
-    NoOverlap,
-    /// The last pictures match the image at several positions.
-    #[error("the content repeats, so its position is not clear. Select a larger area")]
-    Repetition,
     /// The image has the largest height.
     #[error("the image has the largest possible height")]
     TooTall,
@@ -67,38 +75,57 @@ pub enum StitchError {
     OtherSize,
 }
 
+/// Explains why the position of a picture is not clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unclear {
+    /// The picture has no common part with the image.
+    #[error("the content moved too far. Scroll more slowly")]
+    NoOverlap,
+    /// The picture matches the image at several positions.
+    #[error("the content repeats. Select a larger area")]
+    Repetition,
+    /// The picture contains almost no content.
+    #[error("the area had no content. Select a larger area")]
+    Empty,
+}
+
 /// The result of one picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// The content did not move, or its position is not clear yet.
+    /// The content did not move.
     Still,
     /// The content moved.
     Moved,
+    /// The image does not contain the picture. The value explains the first
+    /// picture after the last clear position.
+    Unclear(Unclear),
 }
 
-/// A picture with a description of its rows.
+/// A picture with a description of its cells.
 #[derive(Debug)]
 struct Frame {
     image: Bitmap,
-    /// The average brightness of each block in each row.
-    rows: Vec<[u16; BLOCKS]>,
+    /// The average brightness of each cell, row by row.
+    levels: Vec<u16>,
+    columns: usize,
 }
 
 impl Frame {
     fn new(image: Bitmap) -> Self {
-        let width = image.width();
-        let row_length = (width * BYTES_PER_PIXEL).max(1);
-        let rows = image.bytes().chunks_exact(row_length).map(|row| {
-            let (pixels, _) = row.as_chunks::<BYTES_PER_PIXEL>();
-            std::array::from_fn(|block| {
-                let pixels = &pixels[block * width / BLOCKS..(block + 1) * width / BLOCKS];
+        let columns = image.width().div_ceil(CELL);
+        let row_length = (image.width() * BYTES_PER_PIXEL).max(1);
+        let mut levels = Vec::with_capacity(columns * image.height());
+        for row in image.bytes().chunks_exact(row_length) {
+            levels.extend(row.chunks(CELL_LENGTH).map(|cell| {
+                let (pixels, _) = cell.as_chunks::<BYTES_PER_PIXEL>();
                 let sum: usize = pixels.iter().map(brightness).sum();
-                (sum * usize::from(LEVEL) / pixels.len().max(1)) as u16
-            })
-        });
+                (sum * usize::from(LEVEL) / pixels.len()) as u16
+            }));
+        }
         Self {
-            rows: rows.collect(),
             image,
+            levels,
+            columns,
         }
     }
 
@@ -108,6 +135,30 @@ impl Frame {
         let row = &self.image.bytes()[row * length..(row + 1) * length];
         let start = column * CELL_LENGTH;
         &row[start..(start + CELL_LENGTH).min(length)]
+    }
+
+    fn level(&self, row: usize, column: usize) -> u16 {
+        self.levels[row * self.columns + column]
+    }
+
+    /// Returns the difference to the cell above. The first row has no value.
+    fn step(&self, row: usize, column: usize) -> i32 {
+        i32::from(self.level(row, column)) - i32::from(self.level(row - 1, column))
+    }
+
+    fn is_edge(&self, row: usize, column: usize) -> bool {
+        self.step(row, column).unsigned_abs() > MIN_EDGE.into()
+    }
+
+    /// Returns the most frequent level, which is the color of the background.
+    fn background(&self) -> u16 {
+        let mut counts = [0_usize; 256];
+        for level in &self.levels {
+            counts[usize::from(level / LEVEL)] += 1;
+        }
+        let levels = (0..).step_by(LEVEL.into());
+        let most = counts.into_iter().zip(levels).max();
+        most.map_or(0, |(_, level)| level)
     }
 }
 
@@ -125,115 +176,212 @@ enum Movement {
     /// The content moved up by a number of rows. A negative number is a
     /// movement down.
     By(isize),
-    Unclear(StitchError),
+    Unclear(Unclear),
 }
 
-/// The result of a comparison with one distance between the pictures.
-#[derive(Clone, Copy, Debug)]
-struct Match {
-    distance: isize,
-    /// The number of changed blocks that both pictures can contain.
-    total: usize,
-    matching: usize,
-    /// The number of rows with a matching block.
-    rows: usize,
+/// The cells of two pictures that show a movement.
+struct Difference<'a> {
+    old: &'a Frame,
+    new: &'a Frame,
+    /// The number of columns without the scrollbar.
+    columns: usize,
+    /// Whether the content of each cell changed.
+    changed: Vec<bool>,
+    /// The rows between the upper bar and the lower bar.
+    rows: Range<usize>,
+    /// Whether each cell contains a part of a bar or of a floating button.
+    covered: Vec<bool>,
+    /// The row and the column of each changed cell with an edge.
+    old_edges: Vec<(usize, usize)>,
+    new_edges: Vec<(usize, usize)>,
 }
 
-impl Match {
-    fn error_rate(&self) -> f32 {
-        1. - self.matching as f32 / self.total.max(1) as f32
+impl<'a> Difference<'a> {
+    /// Returns `None` if only the scrollbar changed.
+    fn new(old: &'a Frame, new: &'a Frame) -> Option<Self> {
+        let width = new.image.width();
+        let columns = (width - SCROLLBAR_WIDTH.min(width / 8)) / CELL;
+        let levels = new.levels.iter().zip(&old.levels);
+        let changed: Vec<bool> = levels.map(|(a, b)| a.abs_diff(*b) > TOLERANCE).collect();
+        let lines = || changed.chunks(new.columns.max(1));
+        let is_changed = |line: &[bool]| line[..columns].contains(&true);
+        let start = lines().position(is_changed)?;
+        let end = lines().rposition(is_changed)? + 1;
+        let edges = |frame: &Frame| {
+            (1..new.image.height())
+                .flat_map(|row| (0..columns).map(move |column| (row, column)))
+                .filter(|&(row, column)| {
+                    changed[row * new.columns + column] && frame.is_edge(row, column)
+                })
+                .collect()
+        };
+        Some(Self {
+            old,
+            new,
+            columns,
+            covered: covered_cells(new, &changed, start..end),
+            rows: start..end,
+            old_edges: edges(old),
+            new_edges: edges(new),
+            changed,
+        })
     }
+
+    /// Returns whether the content of a cell of the new picture was `distance`
+    /// rows below in the old picture.
+    fn is_equal(&self, row: usize, column: usize, distance: isize) -> bool {
+        let old_row = row.wrapping_add_signed(distance);
+        let difference = self.new.step(row, column) - self.old.step(old_row, column);
+        difference.unsigned_abs() <= MIN_EDGE.into()
+    }
+
+    /// Returns whether both pictures show the same content with `distance` rows
+    /// between them.
+    ///
+    /// A bar that stays covers the content in one of the pictures. Different
+    /// cells in a bar therefore have no influence.
+    fn is_match(&self, distance: isize) -> bool {
+        let height = self.new.image.height();
+        let new_edges = common_edges(&self.new_edges, distance, height);
+        // An odd step does not select the same cells in every row.
+        let step = (self.new_edges.len() / SAMPLES) | 1;
+        let samples = new_edges.iter().step_by(step);
+        let count = samples.len();
+        let errors = samples
+            .filter(|&&(row, column)| !self.is_equal(row, column, distance))
+            .count();
+        if count >= MIN_SAMPLES && errors as f32 > MAX_SAMPLE_ERROR_RATE * count as f32 {
+            return false;
+        }
+
+        // Whether each row with content is equal.
+        let mut rows: Vec<Option<bool>> = vec![None; height];
+        // The rows without the bars that hide a part of the common content.
+        let mut visible = 0..height;
+        let mut compare = |row: usize, column: usize| {
+            let is_equal = self.is_equal(row, column, distance);
+            let old_row = row.wrapping_add_signed(distance);
+            let index = |row: usize| row * self.new.columns + column;
+            if is_equal || !(self.covered[index(row)] || self.covered[index(old_row)]) {
+                rows[row] = Some(is_equal && rows[row].unwrap_or(true));
+            } else {
+                if row.min(old_row) < self.rows.start {
+                    visible.start = self.rows.start;
+                }
+                if row.max(old_row) >= self.rows.end {
+                    visible.end = self.rows.end;
+                }
+            }
+            is_equal
+        };
+        let errors = new_edges
+            .iter()
+            .filter(|&&(row, column)| !compare(row, column))
+            .count();
+        if errors as f32 > MAX_ERROR_RATE * new_edges.len() as f32 {
+            return false;
+        }
+        for &(old_row, column) in common_edges(&self.old_edges, -distance, height) {
+            compare(old_row.wrapping_add_signed(-distance), column);
+        }
+        let count = rows.iter().flatten().count();
+        let different = rows.iter().flatten().filter(|is_equal| !**is_equal).count();
+        distance.unsigned_abs() as f32 <= MAX_MOVEMENT * visible.len() as f32
+            && count >= MIN_ROWS
+            && different as f32 <= MAX_DIFFERENT_ROWS * count as f32
+    }
+
+    /// Returns whether the content stayed, and only an insertion point or a small
+    /// animation changed. `is_moving` returns whether a column can move.
+    fn is_small(&self, is_moving: impl Fn(usize) -> bool) -> bool {
+        let height = self.new.image.height();
+        let columns: Vec<usize> = (0..self.columns)
+            .filter(|column| is_moving(*column))
+            .collect();
+        let (mut count, mut different) = (0, Vec::new());
+        for row in 1..height {
+            let mut edges = columns
+                .iter()
+                .filter(|&&column| self.new.is_edge(row, column) || self.old.is_edge(row, column))
+                .peekable();
+            count += usize::from(edges.peek().is_some());
+            if edges.any(|column| self.changed[row * self.new.columns + column]) {
+                different.push(row);
+            }
+        }
+        let (Some(first), Some(last)) = (different.first(), different.last()) else {
+            return count > 0;
+        };
+        let is_animation = (last - first) as f32 <= MAX_ANIMATION * height as f32
+            // Without other content, the part can be a line that moved.
+            && 2 * different.len() <= count;
+        is_animation || different.len() as f32 <= MAX_DIFFERENT_ROWS * count as f32
+    }
+}
+
+/// Returns the edges that are also inside the other picture, which starts
+/// `distance` rows above.
+fn common_edges(edges: &[(usize, usize)], distance: isize, height: usize) -> &[(usize, usize)] {
+    let other_row = |row: usize| row as isize + distance;
+    let start = edges.partition_point(|&(row, _)| other_row(row) < 1);
+    let end = edges.partition_point(|&(row, _)| other_row(row) < height as isize);
+    &edges[start..end.max(start)]
+}
+
+/// Returns which cells contain a part of a bar or of a floating button.
+///
+/// `changed` contains whether the content of each cell changed. `rows` are the
+/// rows between the bars.
+fn covered_cells(new: &Frame, changed: &[bool], rows: Range<usize>) -> Vec<bool> {
+    // The row below the upper bar has a part of the bar above it.
+    let rows = rows.start + 1..rows.end;
+    let mut covered: Vec<bool> = (0..changed.len())
+        .map(|index| !rows.contains(&(index / new.columns)))
+        .collect();
+
+    let background = new.background();
+    let is_button = |row: usize, column: usize| {
+        let (pixels, _) = new.cell(row, column).as_chunks::<BYTES_PER_PIXEL>();
+        !changed[row * new.columns + column]
+            && new.level(row, column).abs_diff(background) > TOLERANCE
+            // A letter that covers its old position has other pixels beside it.
+            && pixels.iter().all(|pixel| *pixel == pixels[0])
+    };
+    for row in rows.clone() {
+        for column in (0..new.columns).filter(|column| is_button(row, *column)) {
+            // The cells at the edge of a button also contain other content.
+            for row in row..(row + 2).min(rows.end) {
+                let neighbors = column.saturating_sub(1)..(column + 2).min(new.columns);
+                covered[row * new.columns..][neighbors].fill(true);
+            }
+        }
+    }
+    covered
 }
 
 /// Finds the movement of the content between two pictures.
 ///
-/// The function compares only blocks that changed. Bars that do not move
-/// therefore have no influence.
-fn movement(old: &Frame, new: &Frame) -> Movement {
-    let is_close = |a: u16, b: u16| a.abs_diff(b) <= TOLERANCE;
-    let mut is_same = true;
-    let mut edges = 0;
-    let mut changed: Vec<(usize, usize)> = Vec::new();
-    for row in 1..new.rows.len() {
-        for block in 0..BLOCKS {
-            let value = new.rows[row][block];
-            let is_edge = value.abs_diff(new.rows[row - 1][block]) > MIN_EDGE;
-            edges += usize::from(is_edge);
-            if is_close(value, old.rows[row][block]) {
-                continue;
-            }
-            is_same &= block >= BLOCKS - SCROLLBAR_BLOCKS;
-            if is_edge {
-                changed.push((row, block));
-            }
-        }
-    }
-    if is_same {
+/// A distance is correct only if almost every row with content is equal. In a
+/// table, a wrong distance can match except for the numbers of the rows.
+fn movement(old: &Frame, new: &Frame, is_moving: impl Fn(usize) -> bool) -> Movement {
+    let Some(difference) = Difference::new(old, new) else {
         return Movement::Same;
-    }
-    let changed_rows = changed.chunk_by(|a, b| a.0 == b.0).count();
-    if changed_rows < MIN_ROWS {
-        return Movement::Small;
-    }
-
-    let height = new.rows.len() as isize;
-    let compare = |distance: isize, step: usize| {
-        let start = changed.partition_point(|&(row, _)| (row as isize) <= -distance);
-        let end = changed.partition_point(|&(row, _)| (row as isize) < height - distance);
-        let mut result = Match {
-            distance,
-            total: 0,
-            matching: 0,
-            rows: 0,
-        };
-        let mut last_row = 0;
-        for &(row, block) in changed[start..end.max(start)].iter().step_by(step) {
-            let old_row = row.wrapping_add_signed(distance);
-            result.total += 1;
-            if is_close(new.rows[row][block], old.rows[old_row][block])
-                && is_close(new.rows[row - 1][block], old.rows[old_row - 1][block])
-            {
-                result.matching += 1;
-                result.rows += usize::from(row != last_row);
-                last_row = row;
-            }
+    };
+    let largest = (new.image.height() as f32 * MAX_MOVEMENT) as isize;
+    let mut distances =
+        (-largest..=largest).filter(|distance| *distance != 0 && difference.is_match(*distance));
+    match (distances.next(), distances.next()) {
+        (Some(distance), None) => Movement::By(distance),
+        (Some(_), Some(_)) => Movement::Unclear(Unclear::Repetition),
+        (None, _) if difference.is_small(is_moving) => Movement::Small,
+        (None, _) => {
+            let rows = difference.new_edges.chunk_by(|a, b| a.0 == b.0).count();
+            Movement::Unclear(if rows < MIN_ROWS {
+                Unclear::Empty
+            } else {
+                Unclear::NoOverlap
+            })
         }
-        result
-    };
-    // An odd step does not select the same blocks in every row.
-    let step = (changed.len() / SAMPLES) | 1;
-    let matches: Vec<Match> = (1 - height..height)
-        .filter(|distance| *distance != 0)
-        .filter(|&distance| {
-            let sample = compare(distance, step);
-            sample.total < MIN_SAMPLES || sample.error_rate() <= MAX_SAMPLE_ERROR_RATE
-        })
-        .map(|distance| compare(distance, 1))
-        .filter(|result| result.rows >= MIN_ROWS && result.error_rate() <= MAX_ERROR_RATE)
-        .collect();
-    let most = matches.iter().map(|result| result.matching).max();
-    let best = matches
-        .iter()
-        .filter(|result| result.matching >= most.unwrap_or_default() / 4)
-        .min_by(|a, b| a.error_rate().total_cmp(&b.error_rate()));
-    let Some(best) = best else {
-        // An animation changes only a part of the picture.
-        return if changed.len() <= edges / 4 {
-            Movement::Small
-        } else {
-            Movement::Unclear(StitchError::NoOverlap)
-        };
-    };
-    let is_repetition = matches.iter().any(|other| {
-        let errors = (other.error_rate() - best.error_rate()) * best.total as f32;
-        other.distance.abs_diff(best.distance) > 1
-            && other.matching >= best.matching / 8
-            && errors < MIN_DIFFERENCE
-    });
-    if is_repetition {
-        Movement::Unclear(StitchError::Repetition)
-    } else {
-        Movement::By(best.distance)
     }
 }
 
@@ -258,8 +406,8 @@ pub struct Stitcher {
     last: Frame,
     /// The row of the image at which the last picture starts.
     top: isize,
-    /// The number of pictures in a row without a clear position.
-    misses: usize,
+    /// The reason of the first picture after the last clear position.
+    unclear: Option<Unclear>,
     pixels: Vec<u8>,
     /// The number of votes for the current content of each cell.
     votes: Vec<u16>,
@@ -273,7 +421,7 @@ impl Stitcher {
         let mut stitcher = Self {
             last: Frame::new(first.clone()),
             top: 0,
-            misses: 0,
+            unclear: None,
             pixels: first.bytes().to_vec(),
             votes: Vec::with_capacity(columns * first.height()),
             columns: vec![Column::default(); columns],
@@ -298,6 +446,8 @@ impl Stitcher {
 
     /// Adds the next picture.
     ///
+    /// The position can become clear again if the user scrolls back.
+    ///
     /// # Errors
     ///
     /// Returns an error if the image cannot become longer. The image stays
@@ -307,20 +457,25 @@ impl Stitcher {
             return Err(StitchError::OtherSize);
         }
         let frame = Frame::new(image);
-        match movement(&self.last, &frame) {
+        let is_moving = |column: &Column| column.moving > column.fixed;
+        let has_moved = self.columns.iter().any(is_moving);
+        let movement = movement(&self.last, &frame, |column| {
+            !has_moved || is_moving(&self.columns[column])
+        });
+        match movement {
             Movement::Same => {
-                self.misses = 0;
+                self.unclear = None;
                 self.last = frame;
                 Ok(Step::Still)
             }
             // The next comparison still uses the old picture. Otherwise, many
             // small movements would be lost.
             Movement::Small => {
-                self.misses = 0;
+                self.unclear = None;
                 Ok(Step::Still)
             }
             Movement::By(distance) => {
-                self.misses = 0;
+                self.unclear = None;
                 self.observe_columns(&frame, distance);
                 self.top += distance;
                 let is_complete = self.vote(&frame);
@@ -329,14 +484,7 @@ impl Stitcher {
                     .then_some(Step::Moved)
                     .ok_or(StitchError::TooTall)
             }
-            Movement::Unclear(error) => {
-                self.misses += 1;
-                if self.misses < MAX_MISSES {
-                    Ok(Step::Still)
-                } else {
-                    Err(error)
-                }
-            }
+            Movement::Unclear(reason) => Ok(Step::Unclear(*self.unclear.get_or_insert(reason))),
         }
     }
 
@@ -589,7 +737,8 @@ mod tests {
         });
         let mut stitcher = Stitcher::new(pictures.next().unwrap());
         for picture in pictures {
-            stitcher.add(picture).unwrap();
+            let step = stitcher.add(picture).unwrap();
+            assert!(matches!(step, Step::Still | Step::Moved), "{step:?}");
         }
         stitcher.finish()
     }
@@ -610,7 +759,7 @@ mod tests {
     }
 
     /// The positions of a user who scrolls with changing speed.
-    const TOPS: [usize; 14] = [0, 1, 4, 11, 30, 61, 100, 101, 101, 160, 223, 224, 260, 300];
+    const TOPS: [usize; 14] = [0, 1, 4, 11, 30, 61, 100, 101, 101, 160, 219, 220, 260, 300];
 
     #[test]
     fn irregular_movements_create_the_whole_page() {
@@ -636,7 +785,11 @@ mod tests {
             paint(image, 0, y, WIDTH, 14, [90, 200, 10, 255]);
             write(image, 30, y + 3, 80, 902);
         };
-        let result = join(&page, &TOPS, |image, _| {
+        // The bars hide a part of the common content, so the movements are smaller.
+        let tops = [
+            0, 1, 4, 11, 30, 61, 100, 101, 101, 141, 180, 220, 221, 260, 300,
+        ];
+        let result = join(&page, &tops, |image, _| {
             header(image, 0);
             footer(image, HEIGHT - 14);
         });
@@ -702,31 +855,215 @@ mod tests {
         assert_same(&result, &part(&table, 0, 300 + HEIGHT));
     }
 
-    /// Adds the same picture until the function returns an error.
-    fn error_after(stitcher: &mut Stitcher, picture: &Bitmap) -> Option<StitchError> {
-        (0..10).find_map(|_| stitcher.add(picture.clone()).err())
-    }
-
     #[test]
-    fn an_exact_repetition_is_an_error() {
+    fn the_position_in_an_exact_repetition_is_unclear() {
         let table = table(false);
         let mut stitcher = Stitcher::new(part(&table, 0, HEIGHT));
-        let error = error_after(&mut stitcher, &part(&table, 5, HEIGHT));
-        assert_eq!(error, Some(StitchError::Repetition));
+        let step = stitcher.add(part(&table, 5, HEIGHT));
+        assert_eq!(step, Ok(Step::Unclear(Unclear::Repetition)));
         assert_same(&stitcher.finish(), &part(&table, 0, HEIGHT));
     }
 
     #[test]
-    fn a_movement_without_a_common_part_is_an_error() {
+    fn a_return_makes_the_position_clear() {
         let page = page(60);
         let mut stitcher = Stitcher::new(part(&page, 0, HEIGHT));
         stitcher.add(part(&page, 40, HEIGHT)).unwrap();
-        // The user can return before the error.
-        assert_eq!(stitcher.add(part(&page, 400, HEIGHT)), Ok(Step::Still));
+        for top in [400, 430, 460, 490, 400, 300, 200] {
+            let step = stitcher.add(part(&page, top, HEIGHT));
+            assert_eq!(step, Ok(Step::Unclear(Unclear::NoOverlap)));
+        }
         assert_eq!(stitcher.add(part(&page, 80, HEIGHT)), Ok(Step::Moved));
-        let error = error_after(&mut stitcher, &part(&page, 500, HEIGHT));
-        assert_eq!(error, Some(StitchError::NoOverlap));
+        let step = stitcher.add(part(&page, 500, HEIGHT));
+        assert_eq!(step, Ok(Step::Unclear(Unclear::NoOverlap)));
+        // The last picture with a position is also clear.
+        assert_eq!(stitcher.add(part(&page, 80, HEIGHT)), Ok(Step::Still));
         assert_same(&stitcher.finish(), &part(&page, 0, 80 + HEIGHT));
+    }
+
+    #[test]
+    fn a_fast_movement_of_a_small_part_is_unclear() {
+        // Only the right quarter moves.
+        let page = page(100);
+        let picture = |top: usize| {
+            let mut picture = part(&page, 0, HEIGHT);
+            let moved = part(&page, top, HEIGHT);
+            let rows = picture.bytes_mut().chunks_mut(WIDTH * 4);
+            for (row, moved) in rows.zip(moved.bytes().chunks(WIDTH * 4)) {
+                row[WIDTH * 3..].copy_from_slice(&moved[WIDTH * 3..]);
+            }
+            picture
+        };
+        let mut stitcher = Stitcher::new(picture(0));
+        for top in [500, 510, 520, 530] {
+            let step = stitcher.add(picture(top));
+            assert_eq!(step, Ok(Step::Unclear(Unclear::NoOverlap)), "{top}");
+        }
+    }
+
+    #[test]
+    fn an_area_without_content_has_its_own_reason() {
+        // The space between two texts is higher than the area. The second text
+        // is short, and a side bar with content stays.
+        let mut page = Bitmap::filled(WIDTH, 600, PAPER);
+        for line in 0..8 {
+            write(&mut page, 48, line * LINE + 2, 80, line + 1);
+        }
+        paint(&mut page, 48, 300, 80, 1, INK);
+        write(&mut page, 48, 310, 80, 20);
+        let picture = |top: usize| {
+            let mut picture = part(&page, top, HEIGHT);
+            for line in 0..9 {
+                write(&mut picture, 4, line * LINE + 3, 30, 500 + line);
+            }
+            picture
+        };
+        let mut stitcher = Stitcher::new(picture(0));
+        let steps: Vec<Step> = (1..15)
+            .map(|step| stitcher.add(picture(20 * step)).unwrap())
+            .collect();
+        let count = steps
+            .iter()
+            .take_while(|step| **step == Step::Moved)
+            .count();
+        assert!(count >= 3, "{steps:?}");
+        assert_eq!(
+            steps[count..],
+            vec![Step::Unclear(Unclear::Empty); 14 - count]
+        );
+    }
+
+    /// The content of a page with rows that look alike.
+    #[derive(Clone, Copy, Debug)]
+    enum Content {
+        /// Only the numbers are different.
+        Table,
+        /// Each row has an icon, a name, and one of three types.
+        Files,
+        /// Each row has a time and one of four messages.
+        Log,
+        /// Each card has another title, and the same frame, picture, and text.
+        Cards,
+        Text,
+    }
+
+    /// Returns different numbers for each seed.
+    fn random(seed: u32) -> impl FnMut(Range<usize>) -> usize {
+        let mut value = seed;
+        move |range| {
+            value = value.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            range.start + (value >> 16) as usize % range.len()
+        }
+    }
+
+    /// Creates a page with 100 lines.
+    fn similar_rows(content: Content, seed: u32) -> Bitmap {
+        let mut random = random(seed);
+        let mut page = Bitmap::filled(WIDTH, 100 * LINE, PAPER);
+        for line in 0..100 {
+            let y = line * LINE + 2;
+            let mut write = |x, width, seed| write(&mut page, x, y, width, seed);
+            match content {
+                Content::Table => {
+                    write(8, 20, 100 + line);
+                    write(40, 100, 7);
+                }
+                Content::Files => {
+                    write(16, random(20..70), random(300..1_600));
+                    write(100, 30, random(1..4));
+                    paint(&mut page, 4, y, 8, 8, [200, 120, 30, 255]);
+                }
+                Content::Log => {
+                    write(4, 24, 1);
+                    write(28, 12, 100 + line);
+                    write(48, 90, random(1..5));
+                }
+                // The title has two lines.
+                Content::Cards => match line % 4 {
+                    0 => write(44, 90, random(300..1_600)),
+                    1 => write(44, random(20..90), random(300..1_600)),
+                    2 => {
+                        write(44, 90, 3);
+                        paint(&mut page, 8, y - LINE, 28, 20, [180, 170, 160, 255]);
+                    }
+                    _ => paint(&mut page, 0, y, WIDTH, 2, INK),
+                },
+                Content::Text => write(8, random(40..140), random(300..1_600)),
+            }
+        }
+        page
+    }
+
+    /// Scrolls 60 pages with different content. `jump` returns the number of the
+    /// movement that is higher than the area.
+    ///
+    /// Returns the pages with a wrong image, and the number of warnings.
+    fn scroll_similar_rows(jump: impl Fn(u32) -> Option<usize>) -> (Vec<String>, usize) {
+        use Content::{Cards, Files, Log, Table, Text};
+        let (mut errors, mut warnings) = (Vec::new(), 0);
+        for (content, seed) in [Table, Files, Log, Cards, Text]
+            .into_iter()
+            .flat_map(|content| (0..12).map(move |seed| (content, seed)))
+        {
+            let page = similar_rows(content, seed);
+            let mut random = random(seed + 1_000);
+            let mut top = 0;
+            let mut stitcher = Stitcher::new(part(&page, top, HEIGHT));
+            let mut is_unclear = false;
+            for index in 0..12 {
+                top += if jump(seed) == Some(index) {
+                    random(HEIGHT..2 * HEIGHT)
+                } else {
+                    random(1..HEIGHT / 2)
+                };
+                let step = stitcher.add(part(&page, top, HEIGHT)).unwrap();
+                is_unclear = matches!(step, Step::Unclear(_));
+            }
+            let image = stitcher.finish();
+            let is_part = image.bytes() == part(&page, 0, image.height()).bytes();
+            let end = top + HEIGHT;
+            if !is_part || !is_unclear && image.height() != end {
+                let height = image.height();
+                errors.push(format!("{content:?} {seed}: {height} of {end} rows"));
+            }
+            warnings += usize::from(is_unclear);
+        }
+        (errors, warnings)
+    }
+
+    #[test]
+    fn a_fast_movement_never_creates_an_image_with_a_gap() {
+        let (errors, warnings) = scroll_similar_rows(|seed| Some(1 + seed as usize % 6));
+        assert!(errors.is_empty(), "{} errors: {errors:#?}", errors.len());
+        assert_eq!(warnings, 60);
+    }
+
+    #[test]
+    fn slow_movements_create_the_whole_page_with_similar_rows() {
+        let (errors, warnings) = scroll_similar_rows(|_| None);
+        assert!(errors.is_empty(), "{} errors: {errors:#?}", errors.len());
+        assert_eq!(warnings, 0);
+    }
+
+    #[test]
+    fn a_mark_below_the_pointer_does_not_hide_the_position() {
+        const TALL: usize = 400;
+        const POINTER: usize = 200;
+        let page = page(100);
+        let picture = |top: usize| {
+            let mut picture = part(&page, top, TALL);
+            let line = (top + POINTER) / LINE * LINE - top;
+            let rows = picture.bytes_mut().chunks_mut(WIDTH * 4);
+            for value in rows.skip(line).take(LINE).flatten() {
+                *value = (usize::from(*value) * 97 / 100) as u8;
+            }
+            picture
+        };
+        let mut stitcher = Stitcher::new(picture(0));
+        for step in 1..20 {
+            assert_eq!(stitcher.add(picture(step * 30)), Ok(Step::Moved), "{step}");
+        }
+        assert_eq!(stitcher.height(), 19 * 30 + TALL);
     }
 
     #[test]
@@ -770,7 +1107,7 @@ mod tests {
         const TALL: usize = 1_200;
         let page = page(1_400);
         let mut stitcher = Stitcher::new(part(&page, 0, TALL));
-        let error = (1..20).find_map(|step| stitcher.add(part(&page, step * 900, TALL)).err());
+        let error = (1..30).find_map(|step| stitcher.add(part(&page, step * 500, TALL)).err());
         assert_eq!(error, Some(StitchError::TooTall));
         assert_same(&stitcher.finish(), &part(&page, 0, 15_000));
     }

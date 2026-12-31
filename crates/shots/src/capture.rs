@@ -310,9 +310,9 @@ fn end_scroll(panel: WindowHandle<ScrollPanel>, recording: Result<Recording, Err
     finish(cx);
     windows::close(panel, cx);
     match recording {
-        Ok(Recording { picture, reason }) => {
-            let warning = reason.map(|reason| format!("Shots stopped: {reason}"));
-            deliver_with_warning(picture, warning, cx);
+        Ok(recording) => {
+            let warning = recording.warning();
+            deliver_with_warning(recording.picture, warning, cx);
         }
         Err(error) => toast::show_error(&error, cx),
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 use gpui::{BackgroundExecutor, FutureExt as _};
-use shots_document::{Step, StitchError, Stitcher};
+use shots_document::{Step, StitchError, Stitcher, Unclear};
 use shots_macos::{Capture, Error};
 
 use crate::picture::Picture;
@@ -33,6 +33,22 @@ pub struct Recording {
     pub picture: Picture,
     /// Without a reason, the user ended the capture.
     pub reason: Option<Reason>,
+    /// Explains why the image does not contain the last pictures.
+    pub unclear: Option<Unclear>,
+}
+
+impl Recording {
+    /// Returns a message if the user did not end the capture, or if a part of
+    /// the content is missing.
+    pub fn warning(&self) -> Option<String> {
+        const INCOMPLETE: &str = "The image ends at the last clear position";
+        match (&self.reason, self.unclear) {
+            (None, None) => None,
+            (Some(reason), None) => Some(format!("Shots stopped: {reason}")),
+            (None | Some(Reason::Idle), Some(unclear)) => Some(format!("{INCOMPLETE}: {unclear}")),
+            (Some(reason), Some(_)) => Some(format!("{INCOMPLETE}: {reason}")),
+        }
+    }
 }
 
 /// Takes pictures until `end` receives a value or the image cannot become
@@ -51,6 +67,7 @@ pub async fn record(
     let mut stitcher = Stitcher::new(first.image);
     on_height(stitcher.height());
     let mut last_movement = executor.now();
+    let mut unclear = None;
     let reason = loop {
         if (&mut end).with_timeout(INTERVAL, executor).await.is_ok() {
             break None;
@@ -67,22 +84,25 @@ pub async fn record(
                 (stitcher, result)
             })
             .await;
-        match result {
+        unclear = match result {
             Ok(Step::Moved) => {
                 last_movement = executor.now();
                 on_height(stitcher.height());
+                None
             }
-            Ok(Step::Still) if executor.now() - last_movement >= IDLE_LIMIT => {
-                break Some(Reason::Idle);
-            }
-            Ok(Step::Still) => {}
+            Ok(Step::Still) => None,
+            Ok(Step::Unclear(unclear)) => Some(unclear),
             Err(error) => break Some(error.into()),
+        };
+        if executor.now() - last_movement >= IDLE_LIMIT {
+            break Some(Reason::Idle);
         }
     };
     let image = executor.spawn(async move { stitcher.finish() }).await;
     Ok(Recording {
         picture: Picture::new(image, scale),
         reason,
+        unclear,
     })
 }
 
@@ -99,6 +119,7 @@ mod tests {
     use super::*;
     use crate::fixtures;
 
+    const WIDTH: usize = 600;
     const HEIGHT: usize = 300;
 
     /// Returns the pictures of a page at the given positions. The last position
@@ -108,7 +129,7 @@ mod tests {
         let index = Cell::new(0);
         async move || {
             let top = tops[index.replace(index.get() + 1).min(tops.len() - 1)];
-            let area = rect(0., top as f32, page.width() as f32, HEIGHT as f32);
+            let area = rect(0., top as f32, WIDTH as f32, HEIGHT as f32);
             Ok(Capture {
                 image: page.cropped(area),
                 scale: page.scale(),
@@ -159,24 +180,49 @@ mod tests {
         end.send(()).unwrap();
         cx.run_until_parked();
         let recording = take(&output);
-        assert!(recording.reason.is_none());
+        assert_eq!(recording.warning(), None);
         let page = fixtures::screenshot();
         assert_eq!(recording.picture.scale(), page.scale());
-        let expected = page.cropped(rect(0., 0., page.width() as f32, (200 + HEIGHT) as f32));
+        let expected = page.cropped(rect(0., 0., WIDTH as f32, (200 + HEIGHT) as f32));
         assert!(recording.picture.bytes() == expected.bytes());
     }
 
     #[gpui::test]
-    fn a_fast_movement_ends_the_capture_with_the_image(cx: &mut TestAppContext) {
+    fn a_missing_part_causes_a_warning(cx: &mut TestAppContext) {
+        const WARNING: &str = "The image ends at the last clear position: \
+            the content moved too far. Scroll more slowly";
+        // The user ends the capture immediately after the fast movement or later.
+        for count in [2, 9] {
+            let (end, _, output) = start(pictures(vec![0, 40, 700]), cx);
+            wait(count, cx);
+            assert!(output.borrow().is_none());
+            end.send(()).unwrap();
+            cx.run_until_parked();
+            let recording = take(&output);
+            assert!(recording.reason.is_none());
+            assert_eq!(recording.warning().as_deref(), Some(WARNING));
+            assert_eq!(recording.picture.height(), 40 + HEIGHT);
+        }
+
         let (_end, _, output) = start(pictures(vec![0, 40, 700]), cx);
-        wait(5, cx);
+        wait(602, cx);
         let recording = take(&output);
-        let reason = recording.reason;
-        assert!(
-            matches!(reason, Some(Reason::Stitch(StitchError::NoOverlap))),
-            "{reason:?}"
-        );
-        assert_eq!(recording.picture.height(), 40 + HEIGHT);
+        assert!(matches!(recording.reason, Some(Reason::Idle)));
+        assert_eq!(recording.warning().as_deref(), Some(WARNING));
+    }
+
+    #[gpui::test]
+    fn a_return_after_a_fast_movement_completes_the_image(cx: &mut TestAppContext) {
+        let tops = vec![0, 40, 700, 600, 500, 400, 300, 100, 200, 300];
+        let (end, height, output) = start(pictures(tops), cx);
+        wait(7, cx);
+        assert_eq!(height.get(), 100 + HEIGHT);
+        wait(3, cx);
+        end.send(()).unwrap();
+        cx.run_until_parked();
+        let recording = take(&output);
+        assert_eq!(recording.warning(), None);
+        assert_eq!(recording.picture.height(), 300 + HEIGHT);
     }
 
     #[gpui::test]
@@ -187,6 +233,7 @@ mod tests {
         wait(3, cx);
         let recording = take(&output);
         assert!(matches!(recording.reason, Some(Reason::Idle)));
+        assert!(recording.unclear.is_none());
         assert_eq!(recording.picture.height(), 40 + HEIGHT);
     }
 
