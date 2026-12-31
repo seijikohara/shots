@@ -12,8 +12,9 @@ use crate::picture::Picture;
 /// The time between two pictures. A user who scrolls slowly moves the content
 /// by less than half of a small area in this time.
 const INTERVAL: Duration = Duration::from_millis(100);
-/// The capture ends if the content does not move for this time. Otherwise, a
-/// forgotten capture would use the processor without an end.
+/// The capture ends if the image does not become longer for this time.
+/// Otherwise, a forgotten capture would use the processor without an end. A
+/// movement is not sufficient, because an animation can move without an end.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Explains why a capture ended before the command of the user.
@@ -21,7 +22,7 @@ const IDLE_LIMIT: Duration = Duration::from_secs(60);
 pub enum Reason {
     #[error(transparent)]
     Stitch(#[from] StitchError),
-    #[error("the content did not move for {} s", IDLE_LIMIT.as_secs())]
+    #[error("the image did not become longer for {} s", IDLE_LIMIT.as_secs())]
     Idle,
     #[error(transparent)]
     Capture(#[from] Error),
@@ -79,7 +80,7 @@ pub async fn record(
         is_lost: false,
     };
     on_status(status);
-    let mut last_movement = executor.now();
+    let mut last_growth = executor.now();
     let mut unclear = None;
     let reason = loop {
         if (&mut end).with_timeout(INTERVAL, executor).await.is_ok() {
@@ -98,11 +99,7 @@ pub async fn record(
             })
             .await;
         unclear = match result {
-            Ok(Step::Moved) => {
-                last_movement = executor.now();
-                None
-            }
-            Ok(Step::Still) => None,
+            Ok(Step::Still | Step::Moved) => None,
             Ok(Step::Unclear(unclear)) => Some(unclear),
             Err(error) => break Some(error.into()),
         };
@@ -110,11 +107,14 @@ pub async fn record(
             height: stitcher.height(),
             is_lost: unclear.is_some(),
         };
+        if current.height > status.height {
+            last_growth = executor.now();
+        }
         if current != status {
             status = current;
             on_status(status);
         }
-        if executor.now() - last_movement >= IDLE_LIMIT {
+        if executor.now() - last_growth >= IDLE_LIMIT {
             break Some(Reason::Idle);
         }
     };
@@ -225,7 +225,9 @@ mod tests {
         }
 
         let (_end, _, output) = start(pictures(vec![0, 40, 700]), cx);
-        wait(602, cx);
+        wait(2, cx);
+        cx.background_executor.advance_clock(IDLE_LIMIT);
+        cx.run_until_parked();
         let recording = take(&output);
         assert!(matches!(recording.reason, Some(Reason::Idle)));
         assert_eq!(recording.warning().as_deref(), Some(WARNING));
@@ -258,6 +260,26 @@ mod tests {
         wait(599, cx);
         assert!(output.borrow().is_none());
         wait(3, cx);
+        let recording = take(&output);
+        assert!(matches!(recording.reason, Some(Reason::Idle)));
+        assert!(recording.unclear.is_none());
+        assert_eq!(recording.picture.height(), 40 + HEIGHT);
+    }
+
+    #[gpui::test]
+    fn a_movement_without_new_content_does_not_extend_the_time(cx: &mut TestAppContext) {
+        const STEP: Duration = Duration::from_secs(6);
+        let tops = [0, 40].into_iter().cycle().take(100).collect();
+        let (_end, status, output) = start(pictures(tops), cx);
+        wait(1, cx);
+        assert_eq!(status.get().height, 40 + HEIGHT);
+        for _ in 0..9 {
+            cx.background_executor.advance_clock(STEP);
+            cx.run_until_parked();
+            assert!(output.borrow().is_none());
+        }
+        cx.background_executor.advance_clock(STEP);
+        cx.run_until_parked();
         let recording = take(&output);
         assert!(matches!(recording.reason, Some(Reason::Idle)));
         assert!(recording.unclear.is_none());
