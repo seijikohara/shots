@@ -3,24 +3,24 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AnyWindowHandle, App, Context, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, NoopTextSystem, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, Window, point, px, size, test::TestWindowExt as _,
+    AnyWindowHandle, App, Context, Entity, HeadlessAppContext, Modifiers, MouseButton,
+    NoopTextSystem, Pixels, Point, Render, TestAppContext, VisualTestContext, Window, point, px,
+    size, test::TestWindowExt as _,
 };
-use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
+use shots_document::{Color, Method, Pixels as _, PrivateWords, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
 
 use crate::{
-    actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool},
+    actions::{self, CloseWindow, Copy, Delete, Paste, Quit, SelectAll, SelectTool, Undo},
     assets::Assets,
     fixtures,
     login_item::fake::FakeLoginItem,
     output::Job,
-    settings::{FileFormat, Resolution, Settings, Storage},
+    settings::{CaptureKind, FileFormat, Resolution, Settings, Storage},
     theme,
     ui::{
         editor::Editor,
-        preferences::{LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
+        preferences::{self, LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
     windows,
 };
@@ -688,16 +688,19 @@ fn open_settings_with_size(
     (item, preferences, cx)
 }
 
-/// Clicks one of the two options of the login item.
-fn click_login_item(is_enabled: bool, cx: &mut VisualTestContext) {
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    // "On" is the first option, and "Off" is the last one.
-    let x = if is_enabled {
-        options.left() + px(12.)
-    } else {
-        options.right() - px(12.)
-    };
-    cx.simulate_click(point(x, options.center().y), Modifiers::default());
+/// Clicks the switch of the login item, which is on the first page.
+fn click_login_item(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within(LOGIN_ITEM_NAME).click("check", cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Selects a page of the settings.
+fn show_page(page: usize, preferences: &Entity<Preferences>, cx: &mut VisualTestContext) {
+    preferences.update(cx, |preferences, cx| preferences.select_page(page, cx));
+    cx.run_until_parked();
 }
 
 fn login_status(preferences: &Entity<Preferences>, cx: &VisualTestContext) -> LoginItemStatus {
@@ -708,59 +711,86 @@ fn login_status(preferences: &Entity<Preferences>, cx: &VisualTestContext) -> Lo
 fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     let (item, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
 
-    // A click on the selected option changes nothing.
-    click_login_item(false, cx);
-    click_login_item(true, cx);
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
-
-    click_login_item(false, cx);
+    click_login_item(cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
     assert_eq!(*item.calls.borrow(), ["add", "remove"]);
 }
 
-/// The settings on a display that is too small for the whole content.
-const SMALL_SETTINGS: gpui_kit::Size<Pixels> = size(px(520.), px(400.));
-
 #[gpui_kit::test]
-fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
+fn every_page_of_the_settings_fits_the_window(cx: &mut TestAppContext) {
     let item = FakeLoginItem::default();
-    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    assert!(options.top() > SMALL_SETTINGS.height);
-
-    cx.simulate_event(ScrollEvent {
-        position: point(px(100.), px(100.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-1_000.))),
-        ..ScrollEvent::default()
+    let (_, preferences, cx) = open_settings_with_size(preferences::SIZE, item, cx);
+    cx.update(|_, cx| {
+        let words = (0..30).map(|number| format!("Private word {number}\n"));
+        let words = PrivateWords::from_lines(&words.collect::<String>());
+        cx.global_mut::<Settings>().private_words = words;
     });
-    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
-    assert!(options.bottom() < SMALL_SETTINGS.height);
-    click_login_item(true, cx);
-    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    // The bar with the version is below the page.
+    let height = preferences::SIZE.height - px(24.);
+    for (page, control) in ["check", "check", CaptureKind::Scroll.label(), "All pixels"]
+        .into_iter()
+        .enumerate()
+    {
+        show_page(page, &preferences, cx);
+        let bounds = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(control).bounds()
+        });
+        assert!(bounds.bottom() < height, "{control}");
+        assert!(bounds.right() < preferences::SIZE.width, "{control}");
+    }
+    show_page(4, &preferences, cx);
+    let words = cx.debug_bounds("private-words").unwrap();
+    assert!(words.bottom() < height);
 }
 
 #[gpui_kit::test]
-fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppContext) {
-    let item = FakeLoginItem::default();
-    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
-    let top = |cx: &mut VisualTestContext| cx.debug_bounds(LOGIN_ITEM_NAME).unwrap().top();
-    assert!(top(cx) > SMALL_SETTINGS.height);
-    // Only an active window reports a movement of the focus.
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-
-    // The options of the login item are the last controls.
-    cx.simulate_keystrokes("shift-tab shift-tab");
-    assert!(top(cx) < SMALL_SETTINGS.height);
-    cx.simulate_keystrokes("space");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("space").unwrap(),
-    });
+fn the_keyboard_changes_the_settings(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    focus_control("check", cx);
+    press("space", cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
-    // The first control follows the last one.
-    cx.simulate_keystrokes("tab tab");
-    assert!(top(cx) > SMALL_SETTINGS.height);
+
+    // The arrow keys select the next option of a group.
+    show_page(3, &preferences, cx);
+    let format = |cx: &VisualTestContext| cx.read_global(|settings: &Settings, _| settings.format);
+    assert_eq!(format(cx), FileFormat::Png);
+    focus_control("PNG", cx);
+    press("right", cx);
+    assert_eq!(format(cx), FileFormat::Jpeg);
+    press("right", cx);
+    assert_eq!(format(cx), FileFormat::Heic);
+    press("left", cx);
+    assert_eq!(format(cx), FileFormat::Jpeg);
+}
+
+#[gpui_kit::test]
+fn a_shortcut_waits_for_the_keys(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(2, &preferences, cx);
+    let label = CaptureKind::Area.label();
+    let shortcut = |cx: &VisualTestContext| {
+        cx.read_global(|settings: &Settings, _| settings.shortcut(CaptureKind::Area))
+    };
+    let name = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(label).label().map(str::to_owned)
+        })
+    };
+    cx.update(|_, cx| cx.set_global(Settings::with_default_shortcuts()));
+    let first = shortcut(cx);
+    assert!(first.is_some());
+    click(label, cx);
+    assert_eq!(name(cx), Some(format!("{label}: Press the keys")));
+    press("escape", cx);
+    assert_eq!(shortcut(cx), first);
+    click(label, cx);
+    press("backspace", cx);
+    assert_eq!(shortcut(cx), None);
+    assert_eq!(name(cx), Some(format!("{label}: None")));
 }
 
 #[gpui_kit::test]
@@ -774,7 +804,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
         preferences.read_with(cx, |preferences, _| preferences.login_error.clone())
     };
 
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(
         error(cx).as_deref(),
         Some("the login item did not change: Operation not permitted")
@@ -782,7 +812,10 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
 
     // The next change that succeeds removes the text.
-    click_login_item(false, cx);
+    preferences.update(cx, |preferences, _| {
+        preferences.login_item = Rc::new(FakeLoginItem::default());
+    });
+    click_login_item(cx);
     assert_eq!(error(cx), None);
 }
 
@@ -797,7 +830,7 @@ fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Blocked);
 
-    click_login_item(true, cx);
+    click_login_item(cx);
     assert_eq!(*item.calls.borrow(), ["show_system_settings"]);
 }
 
@@ -1145,14 +1178,19 @@ fn private_words(cx: &VisualTestContext) -> Vec<String> {
     words.iter().map(str::to_owned).collect()
 }
 
+fn click_word_field(cx: &mut VisualTestContext) {
+    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
+    cx.simulate_click(field.center(), Modifiers::default());
+}
+
 #[gpui_kit::test]
 fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
     let note = |cx: &VisualTestContext| {
-        preferences.read_with(cx, |preferences, _| preferences.words_note.clone())
+        preferences.read_with(cx, |preferences, _| preferences.words_note())
     };
-    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
-    cx.simulate_click(field.center(), Modifiers::default());
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
     cx.simulate_input("Project Falcom");
     cx.simulate_keystrokes("backspace");
     cx.simulate_input("n");
@@ -1173,21 +1211,40 @@ fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     assert_eq!(note(cx), None);
 
-    let first = cx.debug_bounds("Remove Project Falcon").unwrap();
-    cx.simulate_click(first.center(), Modifiers::default());
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(("private-word", 0_usize), cx);
+    });
     assert_eq!(private_words(cx), ["ＡＣＭＥ"]);
 }
 
 #[gpui_kit::test]
 fn a_field_has_one_line(cx: &mut TestAppContext) {
-    let (_, _, cx) = open_settings(FakeLoginItem::default(), cx);
-    let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
-    cx.simulate_click(field.center(), Modifiers::default());
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
         "Blue\nHeron\n".to_owned(),
     ));
     // The menu sends the commands for annotations.
     cx.dispatch_action(Paste);
     cx.simulate_keystrokes("left shift-left cmd-x cmd-left cmd-v enter");
-    assert_eq!(private_words(cx), ["oBlue Hern"]);
+    // The line break at the end becomes a space, and the list does not contain it.
+    assert_eq!(private_words(cx), ["nBlue Hero"]);
+}
+
+#[gpui_kit::test]
+fn the_edit_menu_changes_the_field_of_the_settings(cx: &mut TestAppContext) {
+    let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
+    cx.simulate_input("Heron");
+    cx.dispatch_action(SelectAll);
+    cx.dispatch_action(Copy);
+    cx.dispatch_action(Delete);
+    cx.dispatch_action(Paste);
+    cx.dispatch_action(Paste);
+    cx.dispatch_action(Undo);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(private_words(cx), ["Heron"]);
 }

@@ -33,7 +33,7 @@ use shots::{
         editor::Editor,
         overlay::{Overlay, Purpose},
         permission::Permission,
-        preferences::Preferences,
+        preferences::{self, Preferences},
         scroll_panel::{self, ScrollPanel},
         toast::{self, Toast},
     },
@@ -162,15 +162,23 @@ fn main() -> Result<()> {
         output.overlay("window-dark", WindowAppearance::Dark, steps)?;
         let steps = [Step::Move(point(px(1_270.), px(60.)), None)];
         output.overlay("edge-light", WindowAppearance::Light, steps)?;
-        for (name, theme) in [
-            ("settings-dark", WindowAppearance::Dark),
-            ("settings-light", WindowAppearance::Light),
-        ] {
-            output.window(name, theme, size(px(520.), px(694.)), [], |window, cx| {
-                let words = PrivateWords::from_lines("Project Falcon\nACME");
-                cx.global_mut::<Settings>().private_words = words;
-                windows::root(window, cx, Preferences::new)
-            })?;
+        let pages = ["general", "capture", "shortcuts", "files", "private-text"];
+        for (page, name) in pages.into_iter().enumerate() {
+            for (suffix, appearance) in [
+                ("dark", WindowAppearance::Dark),
+                ("light", WindowAppearance::Light),
+            ] {
+                let name = format!("settings-{name}-{suffix}");
+                output.window(&name, appearance, preferences::SIZE, [], |window, cx| {
+                    let words = PrivateWords::from_lines("Project Falcon\nACME");
+                    cx.global_mut::<Settings>().private_words = words;
+                    windows::root(window, cx, |window, cx| {
+                        let mut preferences = Preferences::new(window, cx);
+                        preferences.select_page(page, cx);
+                        preferences
+                    })
+                })?;
+            }
         }
         let pointer = [Step::Move(point(px(600.), px(400.)), None)];
         output.window(

@@ -3,54 +3,59 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, Div, Entity, FocusHandle, KeyDownEvent, PathPromptOptions, Render, ScrollHandle,
-    SharedString, Subscription, Window,
-    component::{ActiveTheme as _, Theme},
+    Action, App, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent, PathPromptOptions,
+    Render, Role, SharedString, Subscription, Window,
+    component::{
+        ActiveTheme as _, Selectable as _, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        input::{self, Input, InputEvent, InputState},
+        radio::RadioGroup,
+        setting::{
+            SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPages,
+            SettingsState,
+        },
+        status_bar::StatusBar,
+        tag::Tag,
+        tooltip::Tooltip,
+    },
     div,
     prelude::*,
     px, size,
 };
 use shots_macos::{LoginItemStatus, Shortcut};
 
+#[cfg(any(test, feature = "fixtures"))]
+use gpui_kit::component::setting::SelectIndex;
+
 use crate::{
+    actions::{Copy, Delete, Paste, Redo, SelectAll, Undo},
     assets::IconName,
     login_item::{self, LoginItem, MainApp},
     menu_bar,
-    settings::{
-        AfterCapture, CaptureKind, CaptureSound, Choice, Delay, FileFormat, Resolution, Settings,
-        change,
-    },
+    settings::{CaptureKind, CaptureSound, Choice, Settings, change},
     theme::follow_appearance,
-    ui::{
-        components::{
-            BUILD, Button, VERSION, close_window, control, radio_group, tooltip, window_root,
-        },
-        text_field::{TextField, TextFieldEvent},
-    },
+    ui::components::{BUILD, VERSION, close_window, window_root},
     windows,
 };
 
-const SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(520.), px(694.));
-const LABEL_WIDTH: gpui_kit::Pixels = px(176.);
+pub const SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(740.), px(420.));
+const SIDEBAR_WIDTH: gpui_kit::Pixels = px(180.);
+const SHORTCUT_WIDTH: gpui_kit::Pixels = px(140.);
 /// The name of the setting that starts the app at login.
 pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";
 
 /// The name of the setting with the private words.
 pub(super) const PRIVATE_WORDS_NAME: &str = "Private words";
-/// The height of three lines with private words. A longer list scrolls.
-const MAX_WORDS_HEIGHT: gpui_kit::Pixels = px(62.);
-const REMOVE_BUTTON_SIZE: gpui_kit::Pixels = px(18.);
-
-/// The number of groups of settings.
-const GROUPS: usize = 5;
+/// The height of five lines with private words. A longer list scrolls.
+const MAX_WORDS_HEIGHT: gpui_kit::Pixels = px(140.);
+/// The longest line of a tooltip with the path of a folder.
+const PATH_WIDTH: gpui_kit::Pixels = px(360.);
 
 /// The view of the settings.
 pub struct Preferences {
     focus: FocusHandle,
-    /// The groups in their order. Each handle knows whether a control of its
-    /// group has the keyboard focus.
-    groups: [FocusHandle; GROUPS],
-    scroll: ScrollHandle,
+    /// The selected page.
+    pages: Entity<SettingsState>,
     /// The command that waits for a new shortcut.
     recording: Option<CaptureKind>,
     pub(super) login_item: Rc<dyn LoginItem>,
@@ -58,10 +63,9 @@ pub struct Preferences {
     pub(super) login_status: LoginItemStatus,
     /// The reason why the last change of the login item failed.
     pub(super) login_error: Option<SharedString>,
-    word_field: Entity<TextField>,
-    /// The reason why the last private word is not in the list.
-    pub(super) words_note: Option<SharedString>,
-    _group_subscriptions: [Subscription; GROUPS],
+    word_field: Entity<InputState>,
+    /// The word in the field that the list already contains.
+    known_word: Option<String>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -75,41 +79,25 @@ impl Preferences {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let word_field =
-            cx.new(|cx| TextField::new(PRIVATE_WORDS_NAME, "Name of a customer or a project", cx));
-        let groups = std::array::from_fn(|_| cx.focus_handle());
-        let group_subscriptions = std::array::from_fn(|index| {
-            cx.on_focus_in(
-                &groups[index],
-                window,
-                move |this: &mut Self, window, cx| {
-                    // The pointer selects only visible controls. A movement during a
-                    // click would cancel the click.
-                    if window.last_input_was_keyboard() {
-                        this.scroll.scroll_to_item(index);
-                        // The framework ignores a change while it draws.
-                        cx.defer_in(window, |_, _, cx| cx.notify());
-                    }
-                },
-            )
-        });
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name of a customer or a project"));
         Self {
             focus,
-            groups,
-            scroll: ScrollHandle::new(),
-            _group_subscriptions: group_subscriptions,
+            pages: cx.new(|cx| SettingsState::new(window, cx)),
             recording: None,
             login_status: MainApp.status(),
             login_item: Rc::new(MainApp),
             login_error: None,
-            words_note: None,
+            known_word: None,
             _subscriptions: [
-                cx.subscribe(&word_field, |this, _, event, cx| match event {
-                    TextFieldEvent::Change => {
-                        this.words_note = None;
-                        cx.notify();
-                    }
-                    TextFieldEvent::Submit => this.add_private_word(cx),
-                }),
+                cx.subscribe_in(
+                    &word_field,
+                    window,
+                    |this, _, event, window, cx| match event {
+                        InputEvent::Change => this.forget_known_word(cx),
+                        InputEvent::PressEnter { .. } => this.add_private_word(window, cx),
+                        InputEvent::Focus | InputEvent::Blur => {}
+                    },
+                ),
                 follow_appearance(window, cx),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
                 cx.observe_window_activation(window, |this, window, cx| {
@@ -131,91 +119,46 @@ impl Preferences {
         }
     }
 
+    /// Shows a page. The first page has the index 0.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn select_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let index = SelectIndex {
+            page_ix: page,
+            group_ix: None,
+        };
+        self.pages
+            .update(cx, |pages, cx| pages.set_selected_index(index, cx));
+    }
+
     /// Moves the text of the field to the list.
-    fn add_private_word(&mut self, cx: &mut Context<Self>) {
-        let word = self.word_field.read(cx).text().trim().to_owned();
+    fn add_private_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let word = self.word_field.read(cx).value().trim().to_owned();
         if word.is_empty() {
             return;
         }
         let mut is_new = false;
         change(cx, |settings| is_new = settings.private_words.add(&word));
         if is_new {
-            self.word_field.update(cx, TextField::clear);
+            self.word_field
+                .update(cx, |field, cx| field.set_value("", window, cx));
         }
-        self.words_note = (!is_new).then(|| format!("The list already contains {word}.").into());
+        self.known_word = (!is_new).then_some(word);
         cx.notify();
     }
 
-    fn private_words_row(&self, settings: &Settings, theme: &Theme, cx: &Context<Self>) -> Div {
-        let words = settings
-            .private_words
-            .iter()
-            .enumerate()
-            .map(|(index, word)| {
-                let removed = word.to_owned();
-                let label = format!("Remove {word}");
-                let selector = label.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .max_w_full()
-                    .pl_2()
-                    .pr_0p5()
-                    .rounded(px(6.))
-                    .bg(theme.secondary)
-                    .child(div().min_w_0().truncate().child(word.to_owned()))
-                    .child(
-                        div().debug_selector(|| selector).child(
-                            Button::icon_only(("private-word", index), label, IconName::Close)
-                                .size(REMOVE_BUTTON_SIZE)
-                                .on_click(move |_, _, cx| {
-                                    change(cx, |settings| settings.private_words.remove(&removed));
-                                }),
-                        ),
-                    )
-            });
-        let words: Vec<Div> = words.collect();
-        let field = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| PRIVATE_WORDS_NAME.to_owned())
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.word_field.clone()),
-            )
-            .child(
-                Button::new("add-private-word", "Add")
-                    .hint("Find private text also covers the words in the list")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_private_word(cx))),
-            );
-        group(theme)
-            .child(row(PRIVATE_WORDS_NAME, theme, field))
-            .when(!words.is_empty(), |this| {
-                this.child(
-                    div()
-                        .id("private-words")
-                        .role(gpui_kit::Role::List)
-                        .aria_label(PRIVATE_WORDS_NAME)
-                        .ml(LABEL_WIDTH)
-                        .max_h(MAX_WORDS_HEIGHT)
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(words),
-                )
-            })
-            .children(
-                self.words_note
-                    .clone()
-                    .map(|note| div().ml(LABEL_WIDTH).text_color(theme.danger).child(note)),
-            )
+    /// Removes the note about the word after the user changes the text. The
+    /// Return key also reports a change, but the text stays the same.
+    fn forget_known_word(&mut self, cx: &mut Context<Self>) {
+        if self.known_word.as_deref() != Some(self.word_field.read(cx).value().trim()) {
+            self.known_word = None;
+            cx.notify();
+        }
+    }
+
+    /// Returns the reason why the last private word is not in the list.
+    pub(super) fn words_note(&self) -> Option<String> {
+        let word = self.known_word.as_ref()?;
+        Some(format!("The list already contains {word}."))
     }
 
     fn record(&mut self, kind: CaptureKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,184 +229,293 @@ impl Preferences {
         self.update_login_status(cx);
     }
 
-    fn login_row(&self, theme: &Theme, cx: &Context<Self>) -> Div {
-        let preferences = cx.weak_entity();
-        let options = radio_group(
-            LOGIN_ITEM_NAME,
-            &[true, false],
-            self.login_status == LoginItemStatus::On,
-            |is_enabled| if is_enabled { "On" } else { "Off" },
-            theme,
-            move |is_enabled, _, cx| {
-                let _ = preferences.update(cx, |this, cx| this.change_login_item(is_enabled, cx));
-            },
-        )
-        .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
+    fn general_page(&self, cx: &Context<Self>) -> SettingPage {
+        let theme = cx.theme();
         let note = match (&self.login_error, self.login_status) {
             (Some(error), _) => Some((error.clone(), theme.danger)),
-            // The text fits on one line of the window.
             (None, LoginItemStatus::Blocked) => Some((
-                "macOS blocks the start. Select On, and allow Shots in the System Settings.".into(),
+                "macOS blocks the start. Turn on the switch, and allow Shots in the \
+                 System Settings."
+                    .into(),
                 theme.muted_foreground,
             )),
             (None, LoginItemStatus::Off | LoginItemStatus::On) => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .py_3()
-            .child(row(LOGIN_ITEM_NAME, theme, options))
-            .children(note.map(|(text, color)| div().text_color(color).child(text)))
+        let is_on = self.login_status == LoginItemStatus::On;
+        let preferences = cx.weak_entity();
+        let login_item = SettingField::switch(
+            move |_| is_on,
+            move |is_enabled, cx| {
+                let _ = preferences.update(cx, |this, cx| this.change_login_item(is_enabled, cx));
+            },
+        );
+        let mut group = SettingGroup::new()
+            .item(SettingItem::new(LOGIN_ITEM_NAME, login_item).id(LOGIN_ITEM_NAME));
+        if let Some((text, color)) = note {
+            group = group.footer(move |_, _| div().text_sm().text_color(color).child(text.clone()));
+        }
+        page("General").group(group)
     }
 
-    fn shortcut_row(
-        &self,
-        kind: CaptureKind,
-        settings: &Settings,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn capture_page() -> SettingPage {
+        let sound = SettingField::switch(
+            |cx| cx.global::<Settings>().sound == CaptureSound::On,
+            |is_on, cx| {
+                let sound = if is_on {
+                    CaptureSound::On
+                } else {
+                    CaptureSound::Off
+                };
+                change(cx, |settings| settings.sound = sound);
+            },
+        );
+        page("Capture").group(
+            SettingGroup::new()
+                .item(choice(
+                    "After a capture",
+                    |settings| settings.after_capture,
+                    |settings, choice| settings.after_capture = choice,
+                ))
+                .item(choice(
+                    "Delay of a timed capture",
+                    |settings| settings.delay,
+                    |settings, choice| settings.delay = choice,
+                ))
+                .item(SettingItem::new("Sound", sound).id("Sound")),
+        )
+    }
+
+    fn shortcuts_page(&self, cx: &Context<Self>) -> SettingPage {
+        let rows = CaptureKind::ALL.map(|kind| self.shortcut_row(kind, cx));
+        page("Shortcuts")
+            .description(
+                "Click a shortcut, and press the new keys. Delete removes the shortcut. \
+                 Esc cancels.",
+            )
+            .group(SettingGroup::new().items(rows))
+    }
+
+    /// Creates a button that waits for the keys of a new shortcut.
+    ///
+    /// The library shows shortcuts but does not record them, so the window reads
+    /// the keys.
+    fn shortcut_row(&self, kind: CaptureKind, cx: &Context<Self>) -> SettingItem {
         let is_recording = self.recording == Some(kind);
-        let text = match (is_recording, settings.shortcut(kind)) {
-            (true, _) => "Press the keys".to_owned(),
-            (false, Some(shortcut)) => shortcut.label(),
-            (false, None) => "None".to_owned(),
-        };
-        let field = control(kind.label(), gpui_kit::Role::Button, kind.label(), theme)
-            .w(px(140.))
-            .py(px(3.))
-            .rounded(px(6.))
-            .text_center()
-            .bg(theme.secondary)
-            .when(is_recording, |this| this.border_color(theme.ring))
-            .tooltip(tooltip(
-                "Click and press the new keys. Delete removes the shortcut. Esc cancels.",
-            ))
-            .on_click(cx.listener(move |this, _, window, cx| this.record(kind, window, cx)))
-            .child(text);
-        row(kind.label(), theme, field)
+        let preferences = cx.weak_entity();
+        let field = SettingField::render(move |_, _, cx| {
+            let shortcut = cx.global::<Settings>().shortcut(kind);
+            let text = match (is_recording, shortcut) {
+                (true, _) => "Press the keys".to_owned(),
+                (false, Some(shortcut)) => shortcut.label(),
+                (false, None) => "None".to_owned(),
+            };
+            let preferences = preferences.clone();
+            Button::new(kind.label())
+                .outline()
+                .small()
+                .w(SHORTCUT_WIDTH)
+                .accessibility_label(format!("{}: {text}", kind.label()))
+                .label(text)
+                .selected(is_recording)
+                .on_click(move |_, window, cx| {
+                    let _ = preferences.update(cx, |this, cx| this.record(kind, window, cx));
+                })
+        });
+        SettingItem::new(kind.label(), field)
+    }
+
+    fn files_page(cx: &Context<Self>) -> SettingPage {
+        let preferences = cx.weak_entity();
+        let folder = SettingField::render(move |_, _, cx| {
+            let folder = cx.global::<Settings>().save_folder();
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let location = SharedString::from(folder.to_string_lossy().into_owned());
+            let preferences = preferences.clone();
+            // The tooltip of a button does not wrap a long path.
+            div()
+                .id("folder-location")
+                .tooltip(move |window, cx| {
+                    Tooltip::new(location.clone())
+                        .max_w(PATH_WIDTH)
+                        .build(window, cx)
+                })
+                .child(
+                    Button::new("folder")
+                        .outline()
+                        .small()
+                        .icon(IconName::Folder)
+                        .accessibility_label(format!("Save to {name}"))
+                        .label(name.into_owned())
+                        .on_click(move |_, _, cx| {
+                            let _ = preferences.update(cx, |this, cx| this.choose_folder(cx));
+                        }),
+                )
+        });
+        page("Files").group(
+            SettingGroup::new()
+                .item(SettingItem::new("Save to", folder))
+                .item(choice(
+                    "File format",
+                    |settings| settings.format,
+                    |settings, choice| settings.format = choice,
+                ))
+                .item(choice(
+                    "Resolution",
+                    |settings| settings.resolution,
+                    |settings, choice| settings.resolution = choice,
+                )),
+        )
+    }
+
+    fn private_words_page(&self, cx: &Context<Self>) -> SettingPage {
+        let preferences = cx.weak_entity();
+        let field = self.word_field.clone();
+        let note = self.words_note();
+        let words = SettingItem::render(move |_, _, cx| {
+            let preferences = preferences.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            with_edit_menu(div())
+                                .debug_selector(|| PRIVATE_WORDS_NAME.to_owned())
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&field).small().aria_label(PRIVATE_WORDS_NAME)),
+                        )
+                        .child(
+                            Button::new("add-private-word")
+                                .outline()
+                                .small()
+                                .label("Add")
+                                .on_click(move |_, window, cx| {
+                                    let _ = preferences
+                                        .update(cx, |this, cx| this.add_private_word(window, cx));
+                                }),
+                        ),
+                )
+                .children(
+                    note.clone()
+                        .map(|note| div().text_sm().text_color(cx.theme().danger).child(note)),
+                )
+                .children(private_words(cx))
+        });
+        page("Private text")
+            .description("Find private text also covers the words in the list.")
+            .group(SettingGroup::new().item(words))
     }
 }
 
-/// Creates a line with a name and a control.
-fn row(label: &'static str, theme: &Theme, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .min_h(px(30.))
-        .child(
-            div()
-                .w(LABEL_WIDTH)
-                .flex_none()
-                .text_color(theme.muted_foreground)
-                .child(label),
-        )
-        .child(control)
+/// Returns the list of the private words, or `None` if there are none.
+fn private_words(cx: &App) -> Option<impl IntoElement + use<>> {
+    let words = &cx.global::<Settings>().private_words;
+    let words: Vec<Tag> = words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let removed = word.to_owned();
+            Tag::secondary()
+                .max_w_full()
+                .gap_1()
+                .pr_0p5()
+                .child(div().min_w_0().truncate().child(removed.clone()))
+                .child(
+                    Button::new(("private-word", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(format!("Remove {word}"))
+                        .on_click(move |_, _, cx| {
+                            change(cx, |settings| settings.private_words.remove(&removed));
+                        }),
+                )
+        })
+        .collect();
+    (!words.is_empty()).then(|| {
+        div()
+            .id("private-words")
+            .debug_selector(|| "private-words".to_owned())
+            .role(Role::List)
+            .aria_label(PRIVATE_WORDS_NAME)
+            .max_h(MAX_WORDS_HEIGHT)
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .children(words)
+    })
+}
+
+/// Sends the commands of the Edit menu to the text field inside `element`. The
+/// menu contains the commands of the editor, which the library does not know.
+fn with_edit_menu<E: InteractiveElement>(element: E) -> E {
+    fn send<A: Action>(command: impl Action + Clone) -> impl Fn(&A, &mut Window, &mut App) {
+        move |_, window, cx| window.dispatch_action(command.boxed_clone(), cx)
+    }
+    element
+        .on_action(send::<Undo>(input::Undo))
+        .on_action(send::<Redo>(input::Redo))
+        .on_action(send::<Copy>(input::Copy))
+        .on_action(send::<Paste>(input::Paste))
+        .on_action(send::<Delete>(input::Backspace))
+        .on_action(send::<SelectAll>(input::SelectAll))
+}
+
+fn page(title: &'static str) -> SettingPage {
+    SettingPage::new(title).resettable(false)
 }
 
 /// Creates a line for a setting with a fixed list of values.
-fn choice_row<T: Choice>(
+fn choice<T: Choice>(
     label: &'static str,
-    selected: T,
-    theme: &Theme,
+    get: fn(&Settings) -> T,
     set: fn(&mut Settings, T),
-) -> Div {
-    let group = radio_group(
-        label,
-        T::ALL,
-        selected,
-        T::label,
-        theme,
-        move |choice, _, cx| change(cx, |settings| set(settings, choice)),
-    );
-    row(label, theme, group)
-}
-
-fn group(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .py_3()
-        .border_b_1()
-        .border_color(theme.border)
+) -> SettingItem {
+    let field = SettingField::render(move |_, _, cx| {
+        let selected = get(cx.global::<Settings>());
+        div().id(label).role(Role::Group).aria_label(label).child(
+            RadioGroup::horizontal(label)
+                .children(T::ALL.iter().map(|choice| choice.label()))
+                .selected_index(T::ALL.iter().position(|choice| *choice == selected))
+                .on_change(move |index, _, cx| {
+                    let choice = T::ALL[*index];
+                    change(cx, |settings| set(settings, choice));
+                }),
+        )
+    });
+    SettingItem::new(label, field)
 }
 
 impl Render for Preferences {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let settings = cx.global::<Settings>().clone();
-        let shortcuts: Vec<_> = CaptureKind::ALL
-            .into_iter()
-            .map(|kind| self.shortcut_row(kind, &settings, &theme, cx))
-            .collect();
-        let folder = settings.save_folder();
-        let folder_name = folder.file_name().unwrap_or_default().to_string_lossy();
-        let folder_button = Button::new("folder", folder_name.into_owned())
-            .icon(IconName::Folder)
-            .hint(folder.to_string_lossy().into_owned())
-            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)));
         let version = match BUILD {
             Some(build) => format!("Shots {VERSION} ({build})"),
             None => format!("Shots {VERSION}"),
         };
-        let groups = [
-            group(&theme).children(shortcuts),
-            group(&theme)
-                .child(choice_row(
-                    "After a capture",
-                    settings.after_capture,
-                    &theme,
-                    |settings, choice: AfterCapture| settings.after_capture = choice,
-                ))
-                .child(choice_row(
-                    "Delay of a timed capture",
-                    settings.delay,
-                    &theme,
-                    |settings, choice: Delay| settings.delay = choice,
-                ))
-                .child(choice_row(
-                    "Sound",
-                    settings.sound,
-                    &theme,
-                    |settings, choice: CaptureSound| settings.sound = choice,
-                )),
-            group(&theme)
-                .child(row("Save to", &theme, folder_button))
-                .child(choice_row(
-                    "File format",
-                    settings.format,
-                    &theme,
-                    |settings, choice: FileFormat| settings.format = choice,
-                ))
-                .child(choice_row(
-                    "Resolution",
-                    settings.resolution,
-                    &theme,
-                    |settings, choice: Resolution| settings.resolution = choice,
-                )),
-            self.private_words_row(&settings, &theme, cx),
-            self.login_row(&theme, cx),
-        ];
-        let groups = groups
-            .into_iter()
-            .zip(&self.groups)
-            .map(|(group, focus)| group.track_focus(focus));
-        window_root(&theme)
+        let pages: Div = div().flex_1().min_h_0().child(
+            SettingsPages::new("settings")
+                .state(&self.pages)
+                .searchable(false)
+                .sidebar_width(SIDEBAR_WIDTH)
+                .page(self.general_page(cx))
+                .page(Self::capture_page())
+                .page(self.shortcuts_page(cx))
+                .page(Self::files_page(cx))
+                .page(self.private_words_page(cx)),
+        );
+        window_root(cx.theme())
             .track_focus(&self.focus)
             .on_action(close_window)
             .capture_key_down(cx.listener(Self::on_key_down))
             .flex()
             .flex_col()
-            .id("settings")
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px_6()
-            .pt_2()
-            .pb_4()
-            .children(groups)
-            .child(div().flex_1())
-            .child(div().text_color(theme.muted_foreground).child(version))
+            .child(pages)
+            .child(StatusBar::new().flex_none().child(version))
     }
 }
