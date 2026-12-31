@@ -53,6 +53,11 @@ impl Toast {
     pub fn new(message: SharedString, file: Option<PathBuf>) -> Self {
         Self { message, file }
     }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.message
+    }
 }
 
 /// Shows a message for some seconds.

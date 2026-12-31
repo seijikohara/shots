@@ -16,7 +16,7 @@ use shots_macos::{
 
 use crate::{
     menu_bar,
-    output::{self, Job},
+    output::{self, Job, OutputError},
     picture::Picture,
     scroll::{self, Recording},
     settings::{AfterCapture, CaptureKind, CaptureSound, Delay, Settings},
@@ -312,7 +312,7 @@ fn end_scroll(panel: WindowHandle<ScrollPanel>, recording: Result<Recording, Err
     match recording {
         Ok(recording) => {
             let warning = recording.warning();
-            deliver_with_warning(recording.picture, warning, cx);
+            deliver_from(Source::Scroll { warning }, recording.picture, cx);
         }
         Err(error) => toast::show_error(&error, cx),
     }
@@ -320,11 +320,33 @@ fn end_scroll(panel: WindowHandle<ScrollPanel>, recording: Result<Recording, Err
 
 /// Opens, copies, or saves a new screenshot.
 fn deliver(picture: Picture, cx: &mut App) {
-    deliver_with_warning(picture, None, cx);
+    deliver_from(Source::Screen, picture, cx);
 }
 
-/// Opens, copies, or saves a new screenshot. The message contains the warning.
-fn deliver_with_warning(picture: Picture, warning: Option<String>, cx: &mut App) {
+/// The command that created a screenshot.
+#[derive(Debug)]
+enum Source {
+    /// The user can take the same picture again.
+    Screen,
+    /// The user scrolled to create the picture.
+    Scroll {
+        /// Explains which part of the content is missing or can be missing.
+        warning: Option<String>,
+    },
+}
+
+impl Source {
+    fn warning(&self) -> Option<&str> {
+        match self {
+            Self::Screen => None,
+            Self::Scroll { warning } => warning.as_deref(),
+        }
+    }
+}
+
+/// Opens, copies, or saves a new screenshot. The message contains the warning of
+/// the source.
+fn deliver_from(source: Source, picture: Picture, cx: &mut App) {
     let settings = cx.global::<Settings>().clone();
     if settings.sound == CaptureSound::On {
         play_capture_sound();
@@ -338,8 +360,8 @@ fn deliver_with_warning(picture: Picture, warning: Option<String>, cx: &mut App)
     match settings.after_capture {
         AfterCapture::Edit => {
             windows::open_editor(picture, state, None, cx);
-            if let Some(warning) = warning {
-                toast::show_error(&warning, cx);
+            if let Some(warning) = source.warning() {
+                toast::show_error(warning, cx);
             }
         }
         AfterCapture::Copy => {
@@ -348,9 +370,9 @@ fn deliver_with_warning(picture: Picture, warning: Option<String>, cx: &mut App)
                 let result = result.await;
                 cx.update(|cx| match result {
                     Ok(()) => {
-                        toast::show_with_warning("Copied the screenshot", warning.as_deref(), cx);
+                        toast::show_with_warning("Copied the screenshot", source.warning(), cx);
                     }
-                    Err(error) => toast::show_error(&error, cx),
+                    Err(error) => report_failure("copy", &error, &source, picture, cx),
                 });
             })
             .detach();
@@ -362,13 +384,35 @@ fn deliver_with_warning(picture: Picture, warning: Option<String>, cx: &mut App)
             cx.spawn(async move |cx| {
                 let result = result.await;
                 cx.update(|cx| match result {
-                    Ok(file) => toast::show_file(file, warning.as_deref(), cx),
-                    Err(error) => toast::show_error(&error, cx),
+                    Ok(file) => toast::show_file(file, source.warning(), cx),
+                    Err(error) => report_failure("save", &error, &source, picture, cx),
                 });
             })
             .detach();
         }
     }
+}
+
+/// Shows why the automatic output failed. An editor keeps the picture of a
+/// scroll capture, because the user needs much time to create it again.
+fn report_failure(
+    action: &str,
+    error: &OutputError,
+    source: &Source,
+    picture: Picture,
+    cx: &mut App,
+) {
+    let Source::Scroll { warning } = source else {
+        toast::show_error(error, cx);
+        return;
+    };
+    windows::open_editor(picture, State::default(), None, cx);
+    let failure = format!("Cannot {action} the image: {error}. The image is open in the editor");
+    let messages: Vec<&str> = [failure.as_str()]
+        .into_iter()
+        .chain(warning.as_deref())
+        .collect();
+    toast::show_error(&messages.join(". "), cx);
 }
 
 fn copy_text(picture: &Picture, area: Rect, cx: &mut App) {
@@ -389,13 +433,17 @@ fn copy_text(picture: &Picture, area: Rect, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::{cell::Cell, path::PathBuf};
 
     use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
     use shots_document::rect;
 
     use super::*;
-    use crate::{actions, fixtures, theme::Theme, ui::editor::Editor};
+    use crate::{
+        actions, fixtures,
+        theme::Theme,
+        ui::{editor::Editor, toast::Toast},
+    };
 
     /// Starts a scroll capture of a drawn page. The content moves by 40 pixels
     /// for each picture until `end`.
@@ -456,6 +504,18 @@ mod tests {
             .collect()
     }
 
+    /// Returns the text of the visible message.
+    fn message(cx: &mut TestAppContext) -> Option<String> {
+        let windows = cx.windows().into_iter();
+        let mut messages = windows.filter_map(|window| window.downcast::<Toast>());
+        let message = messages.next()?;
+        Some(
+            message
+                .read_with(cx, |toast, _| toast.text().to_owned())
+                .unwrap(),
+        )
+    }
+
     fn is_idle(cx: &mut TestAppContext) -> bool {
         cx.update(|cx| matches!(cx.default_global::<Progress>().stage, Stage::Idle))
     }
@@ -495,6 +555,56 @@ mod tests {
         wait(1, cx);
         assert_eq!(cx.windows().len(), 0);
         assert!(is_idle(cx));
+    }
+
+    /// A file at the place of the folder prevents a new file.
+    fn select_missing_folder(name: &str, cx: &mut TestAppContext) -> PathBuf {
+        let name = format!("shots-test-{}-{name}", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, "").unwrap();
+        cx.update(|cx| {
+            let settings = cx.global_mut::<Settings>();
+            settings.after_capture = AfterCapture::Save;
+            settings.folder = Some(file.join("folder"));
+        });
+        file
+    }
+
+    #[gpui::test]
+    fn an_editor_shows_a_long_image_after_a_failure(cx: &mut TestAppContext) {
+        const FAILURE: &str = "Cannot save the image: the file is not accessible: \
+            Not a directory (os error 20). The image is open in the editor";
+        scroll(200, cx);
+        let file = select_missing_folder("long", cx);
+        wait(1, cx);
+        click("scroll-done", cx);
+        assert_eq!(editors(cx), [500]);
+        assert_eq!(message(cx).as_deref(), Some(FAILURE));
+
+        // The message also contains the warning about the content.
+        let picture = fixtures::screenshot();
+        cx.update(|cx| {
+            let warning = Some("Rows can be missing".to_owned());
+            deliver_from(Source::Scroll { warning }, picture.clone(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(editors(cx), [500, picture.height()]);
+        let expected = format!("{FAILURE}. Rows can be missing");
+        assert_eq!(message(cx), Some(expected));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_normal_capture_has_no_editor_after_a_failure(cx: &mut TestAppContext) {
+        scroll(200, cx);
+        click("scroll-cancel", cx);
+        let file = select_missing_folder("normal", cx);
+        cx.update(|cx| deliver(fixtures::screenshot(), cx));
+        cx.run_until_parked();
+        assert_eq!(editors(cx), [0; 0]);
+        let expected = "the file is not accessible: Not a directory (os error 20)";
+        assert_eq!(message(cx).as_deref(), Some(expected));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[gpui::test]

@@ -81,6 +81,7 @@ Shots stops in other situations. A message shows the reason:
 
 - **Header and footer:** The visible height does not include a header or a footer that stays.
 - **Incomplete image:** If the capture ends without a clear position, the image ends at the last clear position. A message shows the reason.
+- **Failed output:** If the settings select **Copy** or **Save** and the output fails, the image opens in the editor. A message shows the reason.
 - **Equal rows:** On a page with many equal rows, such as a log, the image can miss rows after a fast movement. A message shows that rows can be missing. Shots does not detect every gap, so scroll slowly, and check the image.
 - **Small scrolling part:** If the scrolling content uses less than one eighth of the height of the area, Shots can miss a fast movement without a message. Select only the scrolling content.
 - **Direction:** The image starts at the first position. If you scroll up, the image does not become longer.
