@@ -146,7 +146,10 @@ fn find_in_line(text: &str, private_words: &PrivateWords) -> Vec<(Range<usize>, 
     .collect();
     for word in words(text) {
         let content = &text[word.clone()];
-        let kind = if is_email(content) && !is_after_password(&word) {
+        let kind = if is_email(content)
+            && !is_public_repository_host(content)
+            && !is_after_password(&word)
+        {
             SensitiveKind::Email
         } else if content.parse::<std::net::Ipv4Addr>().is_ok() {
             SensitiveKind::IpAddress
@@ -214,6 +217,18 @@ fn is_email(word: &str) -> bool {
             .rsplit('.')
             .next()
             .is_some_and(|last| last.len() >= 2 && last.chars().all(char::is_alphabetic))
+}
+
+/// Returns whether `word` is the start of a repository address of a public
+/// service, for example `git@github.com`. The name of another host can be a
+/// secret.
+fn is_public_repository_host(word: &str) -> bool {
+    const USER: &str = "git";
+    const HOSTS: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+    word.split_once('@').is_some_and(|(user, host)| {
+        user.eq_ignore_ascii_case(USER)
+            && HOSTS.iter().any(|known| host.eq_ignore_ascii_case(known))
+    })
 }
 
 fn is_key(word: &str) -> bool {
@@ -574,6 +589,29 @@ mod tests {
             "@types/node",
         ] {
             assert_eq!(found(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn the_address_of_a_public_repository_is_not_private() {
+        for text in [
+            "git@github.com:owner/repository.git",
+            "git clone git@gitlab.com:group/project.git",
+            "ssh://git@bitbucket.org/owner/repository",
+            "origin GIT@GitHub.com:owner/repository (fetch)",
+        ] {
+            assert_eq!(found(text), [], "{text}");
+        }
+        // The name of another host can be a secret.
+        for address in [
+            "git@git.corp.example",
+            "git@github.com.example",
+            "git@sub.github.com",
+            "jane@github.com",
+            "digit@github.com",
+        ] {
+            let text = format!("{address}:owner/repository.git");
+            assert_eq!(found(&text), [(address, SensitiveKind::Email)], "{text}");
         }
     }
 

@@ -162,7 +162,7 @@ Copied and saved images do not contain the original pixels.
 To find private text automatically, press <kbd>⇧⌘X</kbd> or click **Find private text**.
 Shots reads the image on your Mac and covers these types of text:
 
-- Email addresses
+- Email addresses, except `git@github.com`, `git@gitlab.com`, and `git@bitbucket.org`
 - Payment card numbers and bank account numbers (IBAN)
 - Telephone numbers
 - IP addresses and MAC addresses
@@ -170,7 +170,7 @@ Shots reads the image on your Mac and covers these types of text:
 - The private words from the [settings](#change-the-settings)
 
 Shots reads each line of text separately.
-It cannot find a value that continues on the next line, such as a long token or a bank account number.
+Shots cannot find a value that continues on the next line, such as a long token or a bank account number.
 
 Text recognition can miss a word. Check the rest of the image before you share it.
 To remove a wrong redaction, select it and press <kbd>⌫</kbd>.
