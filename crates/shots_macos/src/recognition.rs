@@ -85,8 +85,8 @@ pub fn find_private_areas(
 }
 
 /// A line of text from Vision.
-struct Line {
-    text: Retained<VNRecognizedText>,
+struct Line<T = Retained<VNRecognizedText>> {
+    text: T,
     /// The position in the whole image.
     area: Rect,
     /// The part of the image that Vision read.
@@ -102,19 +102,32 @@ fn recognize(image: &Arc<Bitmap>) -> Result<Vec<Line>, Error> {
         } else {
             Arc::new(image.cropped(part))
         };
-        for text in recognize_part(content)? {
+        let found = recognize_part(content)?.into_iter().filter_map(|text| {
             let length = text.string().length();
-            let Some(area) = area_of(&text, NSRange::new(0, length), part) else {
-                continue;
-            };
-            let center = area.center();
-            let is_known = || lines.iter().any(|line| line.area.contains(center));
-            if own.contains(center) && !is_known() {
-                lines.push(Line { text, area, part });
-            }
-        }
+            let area = area_of(&text, NSRange::new(0, length), part)?;
+            Some(Line { text, area, part })
+        });
+        add_lines(&mut lines, found, own);
     }
     Ok(lines)
+}
+
+/// Adds the lines of the next part with a center in `own`, without the lines
+/// that an earlier part also contains.
+fn add_lines<T>(lines: &mut Vec<Line<T>>, found: impl Iterator<Item = Line<T>>, own: Rect) {
+    let earlier = lines.len();
+    for line in found {
+        let center = line.area.center();
+        // The frames of two lines in the same part can overlap.
+        let is_known = || {
+            lines[..earlier]
+                .iter()
+                .any(|line| line.area.contains(center))
+        };
+        if own.contains(center) && !is_known() {
+            lines.push(line);
+        }
+    }
 }
 
 /// Divides an image into parts with common rows. The second area contains the
@@ -246,6 +259,32 @@ mod tests {
                 (5_400., 5_540., 6_000., 6_000.),
             ]
         );
+    }
+
+    #[test]
+    fn only_an_earlier_part_can_contain_the_same_line() {
+        let part = rect(0., 0., 800., 3_000.);
+        let line = |text: &'static str, area: Rect| Line { text, area, part };
+        let texts = |lines: &[Line<&'static str>]| -> Vec<&str> {
+            lines.iter().map(|line| line.text).collect()
+        };
+        let mut lines = Vec::new();
+        // The frame of a large text can contain the center of another line.
+        let first = [
+            line("large", rect(0., 2_700., 700., 200.)),
+            line("small", rect(100., 2_780., 90., 20.)),
+        ];
+        add_lines(&mut lines, first.into_iter(), rect(0., 0., 800., 2_860.));
+        assert_eq!(texts(&lines), ["large", "small"]);
+
+        let second = [
+            line("large again", rect(2., 2_742., 700., 200.)),
+            line("next", rect(100., 2_950., 90., 20.)),
+            line("outside", rect(100., 2_800., 90., 20.)),
+        ];
+        let own = rect(0., 2_840., 800., 2_720.);
+        add_lines(&mut lines, second.into_iter(), own);
+        assert_eq!(texts(&lines), ["large", "small", "next"]);
     }
 
     #[test]
