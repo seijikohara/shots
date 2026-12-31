@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, KeyDownEvent, PathPromptOptions, Render, SharedString,
-    Subscription, Window, div, prelude::*, px, size,
+    App, Context, Div, Entity, FocusHandle, KeyDownEvent, PathPromptOptions, Render, ScrollHandle,
+    SharedString, Subscription, Window, div, prelude::*, px, size,
 };
 use shots_macos::{LoginItemStatus, Shortcut};
 
@@ -37,9 +37,16 @@ pub(super) const PRIVATE_WORDS_NAME: &str = "Private words";
 const MAX_WORDS_HEIGHT: gpui::Pixels = px(62.);
 const REMOVE_BUTTON_SIZE: gpui::Pixels = px(18.);
 
+/// The number of groups of settings.
+const GROUPS: usize = 5;
+
 /// The view of the settings.
 pub struct Preferences {
     focus: FocusHandle,
+    /// The groups in their order. Each handle knows whether a control of its
+    /// group has the keyboard focus.
+    groups: [FocusHandle; GROUPS],
+    scroll: ScrollHandle,
     /// The command that waits for a new shortcut.
     recording: Option<CaptureKind>,
     pub(super) login_item: Rc<dyn LoginItem>,
@@ -50,6 +57,7 @@ pub struct Preferences {
     word_field: Entity<TextField>,
     /// The reason why the last private word is not in the list.
     pub(super) words_note: Option<SharedString>,
+    _group_subscriptions: [Subscription; GROUPS],
     _subscriptions: [Subscription; 5],
 }
 
@@ -64,8 +72,27 @@ impl Preferences {
         focus.focus(window, cx);
         let word_field =
             cx.new(|cx| TextField::new(PRIVATE_WORDS_NAME, "Name of a customer or a project", cx));
+        let groups = std::array::from_fn(|_| cx.focus_handle());
+        let group_subscriptions = std::array::from_fn(|index| {
+            cx.on_focus_in(
+                &groups[index],
+                window,
+                move |this: &mut Self, window, cx| {
+                    // The pointer selects only visible controls. A movement during a
+                    // click would cancel the click.
+                    if window.last_input_was_keyboard() {
+                        this.scroll.scroll_to_item(index);
+                        // The framework ignores a change while it draws.
+                        cx.defer_in(window, |_, _, cx| cx.notify());
+                    }
+                },
+            )
+        });
         Self {
             focus,
+            groups,
+            scroll: ScrollHandle::new(),
+            _group_subscriptions: group_subscriptions,
             recording: None,
             login_status: MainApp.status(),
             login_item: Rc::new(MainApp),
@@ -377,55 +404,61 @@ impl Render for Preferences {
             Some(build) => format!("Shots {VERSION} ({build})"),
             None => format!("Shots {VERSION}"),
         };
+        let groups = [
+            group(&theme).children(shortcuts),
+            group(&theme)
+                .child(choice_row(
+                    "After a capture",
+                    settings.after_capture,
+                    &theme,
+                    |settings, choice: AfterCapture| settings.after_capture = choice,
+                ))
+                .child(choice_row(
+                    "Delay of a timed capture",
+                    settings.delay,
+                    &theme,
+                    |settings, choice: Delay| settings.delay = choice,
+                ))
+                .child(choice_row(
+                    "Sound",
+                    settings.sound,
+                    &theme,
+                    |settings, choice: CaptureSound| settings.sound = choice,
+                )),
+            group(&theme)
+                .child(row("Save to", &theme, folder_button))
+                .child(choice_row(
+                    "File format",
+                    settings.format,
+                    &theme,
+                    |settings, choice: FileFormat| settings.format = choice,
+                ))
+                .child(choice_row(
+                    "Resolution",
+                    settings.resolution,
+                    &theme,
+                    |settings, choice: Resolution| settings.resolution = choice,
+                )),
+            self.private_words_row(&settings, &theme, cx),
+            self.login_row(&theme, cx),
+        ];
+        let groups = groups
+            .into_iter()
+            .zip(&self.groups)
+            .map(|(group, focus)| group.track_focus(focus));
         window_root(&theme)
             .track_focus(&self.focus)
             .on_action(close_window)
             .capture_key_down(cx.listener(Self::on_key_down))
             .flex()
             .flex_col()
+            .id("settings")
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px_6()
             .pt_2()
             .pb_4()
-            .child(group(&theme).children(shortcuts))
-            .child(
-                group(&theme)
-                    .child(choice_row(
-                        "After a capture",
-                        settings.after_capture,
-                        &theme,
-                        |settings, choice: AfterCapture| settings.after_capture = choice,
-                    ))
-                    .child(choice_row(
-                        "Delay of a timed capture",
-                        settings.delay,
-                        &theme,
-                        |settings, choice: Delay| settings.delay = choice,
-                    ))
-                    .child(choice_row(
-                        "Sound",
-                        settings.sound,
-                        &theme,
-                        |settings, choice: CaptureSound| settings.sound = choice,
-                    )),
-            )
-            .child(
-                group(&theme)
-                    .child(row("Save to", &theme, folder_button))
-                    .child(choice_row(
-                        "File format",
-                        settings.format,
-                        &theme,
-                        |settings, choice: FileFormat| settings.format = choice,
-                    ))
-                    .child(choice_row(
-                        "Resolution",
-                        settings.resolution,
-                        &theme,
-                        |settings, choice: Resolution| settings.resolution = choice,
-                    )),
-            )
-            .child(self.private_words_row(&settings, &theme, cx))
-            .child(self.login_row(&theme, cx))
+            .children(groups)
             .child(div().flex_1())
             .child(div().text_color(theme.text_muted).child(version))
     }

@@ -3,8 +3,8 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, Entity, HeadlessAppContext, Modifiers, MouseButton, NoopTextSystem, Pixels, Point,
-    TestAppContext, VisualTestContext, point, px, size,
+    App, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton, NoopTextSystem,
+    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
@@ -651,8 +651,20 @@ fn open_settings(
     Entity<Preferences>,
     &mut VisualTestContext,
 ) {
+    open_settings_with_size(WINDOW, item, cx)
+}
+
+fn open_settings_with_size(
+    size: gpui::Size<Pixels>,
+    item: FakeLoginItem,
+    cx: &mut TestAppContext,
+) -> (
+    Rc<FakeLoginItem>,
+    Entity<Preferences>,
+    &mut VisualTestContext,
+) {
     cx.update(init);
-    let window = cx.open_window(WINDOW, Preferences::new);
+    let window = cx.open_window(size, Preferences::new);
     let preferences = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     let item = Rc::new(item);
@@ -693,6 +705,50 @@ fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     click_login_item(false, cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::Off);
     assert_eq!(*item.calls.borrow(), ["add", "remove"]);
+}
+
+/// The settings on a display that is too small for the whole content.
+const SMALL_SETTINGS: gpui::Size<Pixels> = size(px(520.), px(400.));
+
+#[gpui::test]
+fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
+    let item = FakeLoginItem::default();
+    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    assert!(options.top() > SMALL_SETTINGS.height);
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(100.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-1_000.))),
+        ..ScrollEvent::default()
+    });
+    let options = cx.debug_bounds(LOGIN_ITEM_NAME).unwrap();
+    assert!(options.bottom() < SMALL_SETTINGS.height);
+    click_login_item(true, cx);
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+}
+
+#[gpui::test]
+fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppContext) {
+    let item = FakeLoginItem::default();
+    let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds(LOGIN_ITEM_NAME).unwrap().top();
+    assert!(top(cx) > SMALL_SETTINGS.height);
+    // Only an active window reports a movement of the focus.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+
+    // The options of the login item are the last controls.
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert!(top(cx) < SMALL_SETTINGS.height);
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
+    // The first control follows the last one.
+    cx.simulate_keystrokes("tab tab");
+    assert!(top(cx) > SMALL_SETTINGS.height);
 }
 
 #[gpui::test]

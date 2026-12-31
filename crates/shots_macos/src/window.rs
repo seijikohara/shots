@@ -207,6 +207,18 @@ pub fn pointer_display() -> Option<u32> {
         .and_then(|screen| display_id_of(&screen))
 }
 
+/// Returns the height that a title bar adds to the content of a window. The
+/// value depends on the version of macOS.
+///
+/// Returns `None` if the current thread is not the main thread.
+pub fn title_bar_height() -> Option<f32> {
+    let content = NSRect::new(NSPoint::ZERO, NSSize::new(1., 1.));
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+    let frame =
+        NSWindow::frameRectForContentRect_styleMask(content, style, MainThreadMarker::new()?);
+    Some((frame.size.height - content.size.height) as f32)
+}
+
 fn display_id_of(screen: &NSScreen) -> Option<u32> {
     screen
         .deviceDescription()

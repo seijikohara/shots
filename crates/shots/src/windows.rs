@@ -1,13 +1,14 @@
 //! Opens the windows of the app.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Global, Pixels, Render,
-    Size, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Global, Pixels,
+    PlatformDisplay, Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use shots_document::State;
-use shots_macos::{allow_quit, free_closed_windows, pointer_display};
+use shots_macos::{allow_quit, free_closed_windows, pointer_display, title_bar_height};
 
 use crate::{
     picture::Picture,
@@ -42,13 +43,17 @@ pub fn display(id: u32, cx: &App) -> Option<DisplayId> {
         .find(|display| u64::from(*display) == u64::from(id))
 }
 
-/// Returns the size of a display, or of the main display.
-pub fn display_size(id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+/// Returns a display, or the main display.
+fn find_display(id: Option<DisplayId>, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
     cx.displays()
         .into_iter()
         .find(|display| Some(display.id()) == id)
         .or_else(|| cx.primary_display())
-        .map_or(MIN_EDITOR_SIZE, |display| display.bounds().size)
+}
+
+/// Returns the size of a display, or of the main display.
+pub fn display_size(id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+    find_display(id, cx).map_or(MIN_EDITOR_SIZE, |display| display.bounds().size)
 }
 
 /// Opens an editor for a screenshot on the display with the pointer.
@@ -105,7 +110,30 @@ fn editor_size(image: Size<Pixels>, display: Size<Pixels>) -> Size<Pixels> {
     )
 }
 
+/// Returns the position of a window with a title bar, and the size of its
+/// content. `work_area` is the part of the display without the menu bar and
+/// without the Dock.
+///
+/// The content becomes lower if the work area is too small.
+fn single_window_bounds(
+    content: Size<Pixels>,
+    display: Size<Pixels>,
+    work_area: Bounds<Pixels>,
+    title_bar: Pixels,
+) -> Bounds<Pixels> {
+    let height = content.height.min(work_area.size.height - title_bar);
+    let lowest_top = work_area.bottom() - height - title_bar;
+    let origin = point(
+        (display.width - content.width) / 2.,
+        ((display.height - content.height) / 3.)
+            .min(lowest_top)
+            .max(work_area.top()),
+    );
+    Bounds::new(origin, size(content.width, height))
+}
+
 /// Opens a window of a fixed size, or shows the existing window of this type.
+/// The window is lower on a small display, so its content must scroll.
 pub fn show_single<V: Render + 'static>(
     title: &'static str,
     content: Size<Pixels>,
@@ -125,13 +153,16 @@ pub fn show_single<V: Render + 'static>(
         return;
     }
     let display_id = display_with_pointer(cx);
-    let available = display_size(display_id, cx);
-    let origin = point(
-        (available.width - content.width) / 2.,
-        (available.height - content.height) / 3.,
+    let display = display_size(display_id, cx);
+    let work_area = find_display(display_id, cx).map_or_else(
+        || Bounds::new(point(px(0.), px(0.)), display),
+        |display| display.visible_bounds(),
     );
+    // A test has no main thread and no title bar.
+    let title_bar = px(title_bar_height().unwrap_or_default());
+    let bounds = single_window_bounds(content, display, work_area, title_bar);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, content))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
@@ -286,6 +317,34 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| assert!(!has_normal_window(cx)));
+    }
+
+    #[test]
+    fn a_window_of_a_fixed_size_fits_the_work_area() {
+        let content = size(px(520.), px(694.));
+        let title_bar = px(28.);
+        // The menu bar is 25 points high, and the Dock is 80 points high.
+        let bounds = |width: f32, height: f32| {
+            let display = size(px(width), px(height));
+            let work_area = Bounds::new(
+                point(px(0.), px(25.)),
+                size(px(width), px(height - 25. - 80.)),
+            );
+            single_window_bounds(content, display, work_area, title_bar)
+        };
+        let position = |x: f32, y: f32| point(px(x), px(y));
+        // A large display changes nothing.
+        let large = bounds(1_920., 1_080.);
+        assert_eq!(large.size, content);
+        assert_eq!(large.origin.x, px(700.));
+        assert!((large.origin.y - px(386. / 3.)).abs() < px(0.01));
+        // The window moves up before it becomes lower.
+        let medium = bounds(1_280., 830.);
+        assert_eq!(medium, Bounds::new(position(380., 28.), content));
+        let small = bounds(1_024., 665.);
+        let height = px(665. - 25. - 80. - 28.);
+        assert_eq!(small.origin, position(252., 25.));
+        assert_eq!(small.size, size(px(520.), height));
     }
 
     #[test]

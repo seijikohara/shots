@@ -219,6 +219,7 @@ The open document keeps the original image.
 ## Change the settings
 
 To open the settings, select **Settings…** in the menu of Shots or press <kbd>⌘,</kbd> in a window.
+If the display is too small for all settings, scroll in the window.
 
 | Setting | Values | Effect |
 | --- | --- | --- |

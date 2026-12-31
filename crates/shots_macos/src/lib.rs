@@ -39,4 +39,4 @@ pub use system::{
     pointer_position, request_screen_access, reveal_in_finder, show_earlier_instance,
 };
 pub use text::CoreTextShaper;
-pub use window::{NativeWindow, free_closed_windows, pointer_display};
+pub use window::{NativeWindow, free_closed_windows, pointer_display, title_bar_height};
