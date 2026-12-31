@@ -264,6 +264,7 @@ Shots reads the image on your Mac, and covers the following types of text:
 
 Shots asks you before a window with unsaved changes closes, also when you quit the app.
 
+- **Running output:** If you quit Shots while the app copies or saves a capture, the app quits after the output ends. If the output fails, the app stays open and shows the reason.
 - **Copied image:** After you copy the image, the window closes without a question.
 - **Open document:** A window with a `.shots` document still asks you after a copy, because the file does not contain the changes.
 - **Pinned or dragged image:** Shots still asks you after you pin or drag the image.
