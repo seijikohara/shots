@@ -59,6 +59,10 @@ const MAX_MOVEMENT: f32 = 0.5;
 /// The largest height of an animation that does not hide the position, as a part
 /// of the height.
 const MAX_ANIMATION: f32 = 1. / 3.;
+/// The largest height of a part in which most rows can change without a movement,
+/// as a part of the height. An insertion point and a progress indicator are
+/// smaller, and a scrolling area with several lines is higher.
+const MAX_REPLACED_PART: f32 = 1. / 8.;
 /// The smallest part of the common content that must be inside the image at
 /// another position. A shorter part also occurs again in a correct image.
 const MIN_REPEATED_PART: f32 = 0.7;
@@ -375,20 +379,46 @@ impl<'a> Difference<'a> {
         for row in 1..height {
             let mut edges = columns
                 .iter()
-                .filter(|&&column| self.new.is_edge(row, column) || self.old.is_edge(row, column))
+                .filter(|&&column| self.has_edge(row, column))
                 .peekable();
             count += usize::from(edges.peek().is_some());
-            if edges.any(|column| self.changed[row * self.new.columns + column]) {
+            if edges.any(|&column| self.is_changed(row, column)) {
                 different.push(row);
             }
         }
-        let (Some(first), Some(last)) = (different.first(), different.last()) else {
+        let (Some(&first), Some(&last)) = (different.first(), different.last()) else {
             return count > 0;
         };
+        if (last - first) as f32 > MAX_REPLACED_PART * height as f32 {
+            // The content beside the changed columns can stay.
+            let columns: Vec<usize> = columns
+                .into_iter()
+                .filter(|&column| {
+                    different
+                        .iter()
+                        .any(|&row| self.has_edge(row, column) && self.is_changed(row, column))
+                })
+                .collect();
+            let content = (first..=last)
+                .filter(|&row| columns.iter().any(|&column| self.has_edge(row, column)))
+                .count();
+            if 2 * different.len() > content {
+                return false;
+            }
+        }
         let is_animation = (last - first) as f32 <= MAX_ANIMATION * height as f32
             // Without other content, the part can be a line that moved.
             && 2 * different.len() <= count;
         is_animation || different.len() as f32 <= MAX_DIFFERENT_ROWS * count as f32
+    }
+
+    /// Returns whether a cell of one of the pictures is an edge.
+    fn has_edge(&self, row: usize, column: usize) -> bool {
+        self.new.is_edge(row, column) || self.old.is_edge(row, column)
+    }
+
+    fn is_changed(&self, row: usize, column: usize) -> bool {
+        self.changed[row * self.new.columns + column]
     }
 }
 
@@ -1050,6 +1080,61 @@ mod tests {
         for top in [500, 510, 520, 530] {
             let step = stitcher.add(picture(top));
             assert_eq!(step, Ok(Step::Unclear(Unclear::NoOverlap)), "{top}");
+        }
+    }
+
+    /// Replaces some rows of a page that stays with a part of `page`.
+    fn with_moving_rows(page: &Bitmap, rows: Range<usize>, top: usize) -> Bitmap {
+        let mut picture = part(&self::page(60), 0, HEIGHT);
+        let content = part(page, top, rows.len());
+        let bytes = rows.start * WIDTH * 4..rows.end * WIDTH * 4;
+        picture.bytes_mut()[bytes].copy_from_slice(content.bytes());
+        picture
+    }
+
+    #[test]
+    fn a_fast_movement_of_few_rows_is_unclear() {
+        // The other rows of the picture stay, for example in a window with a small
+        // list.
+        for content in DIFFERENT_ROWS {
+            let page = similar_rows(content, 1);
+            for rows in [40..80, 0..36, 80..104] {
+                let mut stitcher = Stitcher::new(with_moving_rows(&page, rows.clone(), 0));
+                for top in [500, 500, 507] {
+                    let step = stitcher.add(with_moving_rows(&page, rows.clone(), top));
+                    let is_unclear = matches!(step, Ok(Step::Unclear(_)));
+                    assert!(is_unclear, "{content:?} {rows:?} {top}: {step:?}");
+                }
+                let step = stitcher.add(with_moving_rows(&page, rows.clone(), 0));
+                assert_eq!(step, Ok(Step::Still));
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_progress_indicator_does_not_hide_the_position() {
+        const TALL: usize = 300;
+        let first = part(&page(60), 0, TALL);
+        let rotation = |picture: &mut Bitmap, index: usize| {
+            for step in 0..3 {
+                let is_dark = (step + index).is_multiple_of(3);
+                let color = if is_dark { INK } else { PAPER };
+                paint(picture, 130, 10 + 5 * step, 16, 5, color);
+            }
+        };
+        let bar = |picture: &mut Bitmap, index: usize| {
+            paint(picture, 20, TALL - 10, 6 * index, 3, INK);
+        };
+        for draw in [&rotation as &dyn Fn(&mut Bitmap, usize), &bar] {
+            let picture = |index: usize| {
+                let mut picture = first.clone();
+                draw(&mut picture, index);
+                picture
+            };
+            let mut stitcher = Stitcher::new(picture(0));
+            for index in 1..20 {
+                assert_eq!(stitcher.add(picture(index)), Ok(Step::Still), "{index}");
+            }
         }
     }
 
