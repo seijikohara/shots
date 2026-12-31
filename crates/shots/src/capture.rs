@@ -3,6 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use futures_channel::oneshot;
+use futures_util::future::{FutureExt as _, Shared};
 use gpui::{
     App, AppContext as _, BackgroundExecutor, Bounds, FutureExt as _, Global, Task, WindowHandle,
     point, px, size,
@@ -387,9 +388,12 @@ fn deliver_from(source: Source, picture: Picture, cx: &mut App) {
     }
 }
 
-/// The end of the last automatic output. The value is `false` after a failure.
+/// The end of all automatic outputs. The value is `false` after a failure.
+type OutputEnd = Shared<oneshot::Receiver<bool>>;
+
+/// The end of the last automatic output, which waits for the earlier outputs.
 #[derive(Default)]
-struct LastOutput(Option<oneshot::Receiver<bool>>);
+struct LastOutput(Option<OutputEnd>);
 
 impl Global for LastOutput {}
 
@@ -401,7 +405,7 @@ pub fn follow_output<T: 'static>(
 ) {
     let earlier = running_output(cx);
     let (end, receiver) = oneshot::channel();
-    cx.default_global::<LastOutput>().0 = Some(receiver);
+    cx.default_global::<LastOutput>().0 = Some(receiver.shared());
     cx.spawn(async move |cx| {
         let result = output.await;
         let is_complete = result.is_ok();
@@ -418,9 +422,9 @@ pub fn follow_output<T: 'static>(
 
 /// Returns the end of the automatic outputs if one still runs. The value is
 /// `false` after a failure.
-pub fn running_output(cx: &mut App) -> Option<oneshot::Receiver<bool>> {
-    let mut output = cx.default_global::<LastOutput>().0.take()?;
-    matches!(output.try_recv(), Ok(None)).then_some(output)
+pub fn running_output(cx: &mut App) -> Option<OutputEnd> {
+    let output = cx.default_global::<LastOutput>().0.clone()?;
+    output.clone().now_or_never().is_none().then_some(output)
 }
 
 /// Shows why the automatic output failed. An editor keeps the picture of a

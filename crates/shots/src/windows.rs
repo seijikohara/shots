@@ -3,7 +3,7 @@
 use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Global, Pixels,
+    ActivationPolicy, App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, Global, Pixels,
     PlatformDisplay, Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
@@ -272,40 +272,59 @@ pub fn restart(cx: &mut App) {
     leave(cx, App::restart);
 }
 
+/// Whether a command to leave the app waits for an output or an answer.
+#[derive(Default)]
+struct Leaving(bool);
+
+impl Global for Leaving {}
+
 /// Asks in each editor with unsaved annotations, and calls `end` afterwards.
-/// All windows stay open if the user cancels.
+/// All windows stay open if the user cancels. A second command during the wait
+/// has no effect, because the first command continues.
 fn leave(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
-    let output = capture::running_output(cx);
+    if std::mem::replace(&mut cx.default_global::<Leaving>().0, true) {
+        return;
+    }
     cx.spawn(async move |cx| {
-        // A message explains a failure, and an editor can open with the picture. The
-        // next command asks in the editor.
-        if let Some(output) = output
-            && !output.await.unwrap_or(true)
-        {
-            return;
-        }
-        let editors: Vec<WindowHandle<Editor>> = cx.update(|cx| {
-            cx.windows()
-                .iter()
-                .filter_map(|window| window.downcast::<Editor>())
-                .collect()
-        });
-        for editor in editors {
-            // The user can close the window during the question of another one.
-            let answer =
-                editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
-            if let Ok(answer) = answer
-                && !answer.await
-            {
-                return;
-            }
-        }
+        let can_leave = can_leave(cx).await;
         cx.update(|cx| {
-            allow_quit();
-            end(cx);
+            cx.default_global::<Leaving>().0 = false;
+            if can_leave {
+                allow_quit();
+                end(cx);
+            }
         });
     })
     .detach();
+}
+
+/// Waits for the automatic outputs, and asks in each editor with unsaved
+/// annotations. Returns whether the app can end without a loss.
+async fn can_leave(cx: &mut AsyncApp) -> bool {
+    // Another output can start during the wait.
+    while let Some(output) = cx.update(capture::running_output) {
+        // A message explains a failure, and an editor can open with the picture. The
+        // next command asks in the editor.
+        if !output.await.unwrap_or(true) {
+            return false;
+        }
+    }
+    let editors: Vec<WindowHandle<Editor>> = cx.update(|cx| {
+        cx.windows()
+            .iter()
+            .filter_map(|window| window.downcast::<Editor>())
+            .collect()
+    });
+    for editor in editors {
+        // The user can close the window during the question of another one.
+        let answer = editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
+        if let Ok(answer) = answer
+            && !answer.await
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Closes a window. The window can already be closed.
@@ -372,6 +391,45 @@ mod tests {
             cx.run_until_parked();
             assert!(has_left.replace(false));
         }
+    }
+
+    /// Starts an automatic output that ends with the message of the sender.
+    fn start_output(cx: &mut TestAppContext) -> oneshot::Sender<Result<(), OutputError>> {
+        let (end, output) = oneshot::channel();
+        cx.update(|cx| {
+            let output = cx.background_spawn(async move { output.await.unwrap() });
+            capture::follow_output(output, cx, |_, _| {});
+        });
+        end
+    }
+
+    #[gpui::test]
+    fn a_second_command_also_waits_for_the_output(cx: &mut TestAppContext) {
+        let count = Rc::new(Cell::new(0));
+        let leave = |cx: &mut TestAppContext| {
+            let count = count.clone();
+            cx.update(|cx| leave(cx, move |_| count.set(count.get() + 1)));
+            cx.run_until_parked();
+        };
+        let output = start_output(cx);
+        leave(cx);
+        leave(cx);
+        assert_eq!(count.get(), 0);
+        assert!(output.send(Err(OutputError::OpenDocument)).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0, "a failure keeps the app open");
+
+        let output = start_output(cx);
+        leave(cx);
+        // Another output can start during the wait.
+        let later_output = start_output(cx);
+        leave(cx);
+        assert!(output.send(Ok(())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0);
+        assert!(later_output.send(Ok(())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 1);
     }
 
     #[test]
