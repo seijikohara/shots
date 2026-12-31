@@ -2,9 +2,10 @@
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-use gpui::{
-    App, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton, NoopTextSystem,
-    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+use gpui_kit::{
+    AnyWindowHandle, App, Context, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, NoopTextSystem, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
@@ -16,15 +17,16 @@ use crate::{
     login_item::fake::FakeLoginItem,
     output::Job,
     settings::{FileFormat, Resolution, Settings, Storage},
-    theme::Theme,
+    theme,
     ui::{
         editor::Editor,
         preferences::{LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
+    windows,
 };
 
 /// A window that shows the fixture at a zoom of 50 % of its pixels.
-const WINDOW: gpui::Size<Pixels> = size(px(1_180.), px(800.));
+const WINDOW: gpui_kit::Size<Pixels> = size(px(1_180.), px(800.));
 /// The position of the upper left corner of the image in the window.
 const ORIGIN: (f32, f32) = (143., 106.);
 
@@ -35,7 +37,8 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 
 /// Sets the state that every window needs.
 fn init(cx: &mut App) {
-    cx.set_global(Theme::dark());
+    gpui_kit::init(cx);
+    theme::init(cx);
     cx.set_global(Settings::default());
     cx.set_global(Storage(|_, _| {}));
     actions::init(cx);
@@ -51,13 +54,27 @@ fn open_file(
     cx: &mut TestAppContext,
 ) -> (Entity<Editor>, &mut VisualTestContext) {
     cx.update(init);
-    let window = cx.open_window(WINDOW, |window, cx| {
+    open_view(WINDOW, cx, |window, cx| {
         Editor::new(fixtures::screenshot(), state, file, window, cx)
+    })
+}
+
+/// Opens a window with the same root as in the app.
+fn open_view<V: Render + 'static>(
+    size: gpui_kit::Size<Pixels>,
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+) -> (Entity<V>, &mut VisualTestContext) {
+    let window = cx.open_window(size, |window, cx| windows::root(window, cx, build));
+    let window = AnyWindowHandle::from(window);
+    let view = cx.update(|cx| {
+        let views = windows::windows_with(cx).into_iter();
+        let mut views = views.filter(|(handle, _)| *handle == window);
+        views.next().unwrap().1
     });
-    let editor = window.root(cx).unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let cx = VisualTestContext::from_window(window, cx).into_mut();
     cx.run_until_parked();
-    (editor, cx)
+    (view, cx)
 }
 
 fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
@@ -80,7 +97,7 @@ fn state(editor: &Entity<Editor>, cx: &VisualTestContext) -> State {
     editor.read_with(cx, |editor, _| editor.state().clone())
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_drag_draws_an_arrow(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -101,14 +118,14 @@ fn a_drag_draws_an_arrow(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), drawn);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_without_a_drag_draws_nothing(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_click(at(100., 100.), Modifiers::default());
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_keyboard_writes_a_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -141,7 +158,7 @@ fn the_keyboard_writes_a_text(cx: &mut TestAppContext) {
     assert_eq!(texts(&state(&editor, cx)), Vec::<String>::new());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_selection_moves_and_disappears(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("r");
@@ -169,7 +186,7 @@ fn the_selection_moves_and_disappears(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 1);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_handle_changes_the_size(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("r");
@@ -186,7 +203,7 @@ fn a_handle_changes_the_size(cx: &mut TestAppContext) {
     assert_eq!(area, shots_document::rect(200., 200., 400., 300.));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_crop_changes_the_size_of_the_result(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -202,7 +219,7 @@ fn a_crop_changes_the_size_of_the_result(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_shift_key_selects_several_annotations(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("l");
@@ -221,7 +238,7 @@ fn the_shift_key_selects_several_annotations(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn numbers_count_up(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("n");
@@ -240,7 +257,7 @@ fn numbers_count_up(cx: &mut TestAppContext) {
     assert_eq!(values, [1, 2, 3]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_copy_contains_no_redacted_pixels(cx: &mut TestAppContext) {
     let (_, cx) = open(fixtures::annotations(), cx);
     cx.executor().allow_parking();
@@ -252,7 +269,7 @@ fn the_copy_contains_no_redacted_pixels(cx: &mut TestAppContext) {
     let image = item
         .into_entries()
         .find_map(|entry| match entry {
-            gpui::ClipboardEntry::Image(image) => Some(image),
+            gpui_kit::ClipboardEntry::Image(image) => Some(image),
             _ => None,
         })
         .unwrap();
@@ -283,19 +300,21 @@ fn compare_with_export(state: State) -> Option<(f32, f32)> {
     const STRONG: u8 = 64;
 
     // A virtual machine can have no graphics processor.
-    gpui_platform::current_headless_renderer().ok()??;
+    gpui_kit::platform::current_headless_renderer().ok()??;
     // The text system of macOS needs the main thread. The image does not use it,
     // because its texts are outlines.
     let text_system = Arc::new(NoopTextSystem::new());
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(init);
     let shown = state.clone();
     let window = cx
         .open_window(WINDOW, |window, cx| {
-            gpui::AppContext::new(cx, |cx| {
-                Editor::new(fixtures::screenshot(), shown, None, window, cx)
+            gpui_kit::AppContext::new(cx, |cx| {
+                windows::root(window, cx, |window, cx| {
+                    Editor::new(fixtures::screenshot(), shown, None, window, cx)
+                })
             })
         })
         .unwrap();
@@ -371,7 +390,7 @@ fn a_cover_has_its_exact_color() {
 
 // Commands during another action
 
-#[gpui::test]
+#[gpui_kit::test]
 fn undo_during_a_drag_ends_only_the_drag(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -393,7 +412,7 @@ fn undo_during_a_drag_ends_only_the_drag(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_command_during_a_drag_is_its_own_step(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -407,7 +426,7 @@ fn a_command_during_a_drag_is_its_own_step(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), drawn);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn another_tool_during_a_crop_leaves_no_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -423,7 +442,7 @@ fn another_tool_during_a_crop_leaves_no_crop(cx: &mut TestAppContext) {
     assert_eq!(state.annotations.len(), 1, "the rectangle tool is active");
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_escape_key_restores_the_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -438,16 +457,13 @@ fn the_escape_key_restores_the_crop(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn every_window_has_its_own_tool(cx: &mut TestAppContext) {
     let (first, first_cx) = open(State::default(), cx);
     first_cx.simulate_keystrokes("r c");
-    let second = first_cx.cx.open_window(WINDOW, |window, cx| {
+    let (second_editor, second) = open_view(WINDOW, &mut first_cx.cx, |window, cx| {
         Editor::new(fixtures::screenshot(), State::default(), None, window, cx)
     });
-    let second_editor = second.root(&mut first_cx.cx).unwrap();
-    let second = VisualTestContext::from_window(second.into(), &first_cx.cx).into_mut();
-    second.run_until_parked();
     // A new window starts with the last tool that draws something.
     drag(second, at(100., 100.), at(200., 150.));
     let drawn = state(&second_editor, second);
@@ -474,7 +490,7 @@ fn text_of(state: &State) -> Option<&str> {
         })
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_escape_key_during_a_text_selection_keeps_the_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let modifiers = Modifiers::default();
@@ -489,7 +505,7 @@ fn the_escape_key_during_a_text_selection_keeps_the_text(cx: &mut TestAppContext
     assert_eq!(text_of(&state(&editor, cx)), Some("hello"));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn undo_of_an_empty_text_keeps_the_last_annotation(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -502,7 +518,7 @@ fn undo_of_an_empty_text_keeps_the_last_annotation(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx), State::default());
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_edit_menu_changes_the_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -520,7 +536,7 @@ fn the_edit_menu_changes_the_text(cx: &mut TestAppContext) {
 
 // Private text
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_text_recognition_reads_only_what_is_visible(cx: &mut TestAppContext) {
     let (editor, cx) = open(fixtures::annotations(), cx);
     let area = state(&editor, cx).covers().next().unwrap();
@@ -536,7 +552,7 @@ fn the_text_recognition_reads_only_what_is_visible(cx: &mut TestAppContext) {
     assert_eq!((image.width(), image.height()), (400, 200));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn private_text_gets_only_one_cover(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     let areas = [
@@ -553,7 +569,7 @@ fn private_text_gets_only_one_cover(cx: &mut TestAppContext) {
     assert_eq!(add(&areas), 2);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("t");
@@ -580,7 +596,7 @@ fn a_finished_search_does_not_interrupt_a_text(cx: &mut TestAppContext) {
 
 // The end of a window
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_app_asks_before_it_loses_annotations(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -604,7 +620,7 @@ fn the_app_asks_before_it_loses_annotations(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_window_without_changes_closes_immediately(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
     cx.dispatch_action(CloseWindow);
@@ -612,7 +628,7 @@ fn a_window_without_changes_closes_immediately(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn two_saves_create_one_file(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-saves", std::process::id()));
     let (_, cx) = open(State::default(), cx);
@@ -629,12 +645,10 @@ fn two_saves_create_one_file(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_command_closes_the_settings(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
-    let preferences = cx.cx.open_window(WINDOW, Preferences::new);
-    let preferences = VisualTestContext::from_window(preferences.into(), &cx.cx).into_mut();
-    preferences.run_until_parked();
+    let (_, preferences) = open_view(WINDOW, &mut cx.cx, Preferences::new);
     preferences.dispatch_action(CloseWindow);
     preferences.run_until_parked();
     assert_eq!(preferences.windows().len(), 1, "the editor stays open");
@@ -655,7 +669,7 @@ fn open_settings(
 }
 
 fn open_settings_with_size(
-    size: gpui::Size<Pixels>,
+    size: gpui_kit::Size<Pixels>,
     item: FakeLoginItem,
     cx: &mut TestAppContext,
 ) -> (
@@ -664,9 +678,7 @@ fn open_settings_with_size(
     &mut VisualTestContext,
 ) {
     cx.update(init);
-    let window = cx.open_window(size, Preferences::new);
-    let preferences = window.root(cx).unwrap();
-    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let (preferences, cx) = open_view(size, cx, Preferences::new);
     let item = Rc::new(item);
     preferences.update(cx, |preferences, cx| {
         preferences.login_item = item.clone();
@@ -692,7 +704,7 @@ fn login_status(preferences: &Entity<Preferences>, cx: &VisualTestContext) -> Lo
     preferences.read_with(cx, |preferences, _| preferences.login_status)
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
     let (item, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
 
@@ -708,9 +720,9 @@ fn a_click_changes_the_login_item(cx: &mut TestAppContext) {
 }
 
 /// The settings on a display that is too small for the whole content.
-const SMALL_SETTINGS: gpui::Size<Pixels> = size(px(520.), px(400.));
+const SMALL_SETTINGS: gpui_kit::Size<Pixels> = size(px(520.), px(400.));
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
     let item = FakeLoginItem::default();
     let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
@@ -728,7 +740,7 @@ fn the_settings_scroll_on_a_small_display(cx: &mut TestAppContext) {
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppContext) {
     let item = FakeLoginItem::default();
     let (_, preferences, cx) = open_settings_with_size(SMALL_SETTINGS, item, cx);
@@ -751,7 +763,7 @@ fn the_settings_scroll_to_the_control_with_the_keyboard_focus(cx: &mut TestAppCo
     assert!(top(cx) > SMALL_SETTINGS.height);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) {
     let item = FakeLoginItem {
         error: Some("Operation not permitted"),
@@ -774,7 +786,7 @@ fn the_settings_show_why_the_login_item_did_not_change(cx: &mut TestAppContext) 
     assert_eq!(error(cx), None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     let (item, preferences, cx) = open_settings(FakeLoginItem::new(LoginItemStatus::On), cx);
     assert_eq!(login_status(&preferences, cx), LoginItemStatus::On);
@@ -789,7 +801,7 @@ fn the_settings_follow_the_system_settings(cx: &mut TestAppContext) {
     assert_eq!(*item.calls.borrow(), ["show_system_settings"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-plan", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -811,7 +823,7 @@ fn a_copy_does_not_save_an_editable_document(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-clean", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -855,7 +867,7 @@ fn a_copy_without_the_hidden_content_does_not_replace_the_document(cx: &mut Test
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("shots-test-{}-edge", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -885,7 +897,7 @@ fn the_notice_mentions_a_text_at_the_edge(cx: &mut TestAppContext) {
 
 // Tools
 
-#[gpui::test]
+#[gpui_kit::test]
 fn another_tool_does_not_change_the_last_shape(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -893,7 +905,7 @@ fn another_tool_does_not_change_the_last_shape(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).annotations.len(), 1);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn an_output_contains_the_visible_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.executor().allow_parking();
@@ -905,7 +917,7 @@ fn an_output_contains_the_visible_crop(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -917,7 +929,7 @@ fn an_empty_crop_restores_the_last_one(cx: &mut TestAppContext) {
     assert_eq!(state(&editor, cx).crop, Some(area));
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     drag(cx, at(100., 100.), at(300., 200.));
@@ -932,7 +944,7 @@ fn the_end_of_a_window_does_not_confirm_a_crop(cx: &mut TestAppContext) {
     assert_eq!(before.crop, None);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -943,7 +955,7 @@ fn a_crop_alone_does_not_cause_a_question(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
     let (editor, cx) = open(State::default(), cx);
     cx.simulate_keystrokes("c");
@@ -959,7 +971,7 @@ fn private_words(cx: &VisualTestContext) -> Vec<String> {
     words.iter().map(str::to_owned).collect()
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     let (_, preferences, cx) = open_settings(FakeLoginItem::default(), cx);
     let note = |cx: &VisualTestContext| {
@@ -992,12 +1004,14 @@ fn the_settings_contain_the_private_words(cx: &mut TestAppContext) {
     assert_eq!(private_words(cx), ["ＡＣＭＥ"]);
 }
 
-#[gpui::test]
+#[gpui_kit::test]
 fn a_field_has_one_line(cx: &mut TestAppContext) {
     let (_, _, cx) = open_settings(FakeLoginItem::default(), cx);
     let field = cx.debug_bounds(PRIVATE_WORDS_NAME).unwrap();
     cx.simulate_click(field.center(), Modifiers::default());
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Blue\nHeron\n".to_owned()));
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "Blue\nHeron\n".to_owned(),
+    ));
     // The menu sends the commands for annotations.
     cx.dispatch_action(Paste);
     cx.simulate_keystrokes("left shift-left cmd-x cmd-left cmd-v enter");

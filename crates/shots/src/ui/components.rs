@@ -1,16 +1,19 @@
 //! Stateless building blocks that several windows use.
 
-use gpui::{
+use gpui_kit::{
     AnyView, App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Role, SharedString,
-    Stateful, Toggled, Window, div, prelude::*, px, relative, svg,
+    Stateful, Toggled, Window,
+    assets::IconNamed as _,
+    component::{ActiveTheme as _, Theme},
+    div,
+    prelude::*,
+    px, relative, svg,
 };
 
 use crate::{
-    actions::{
-        CloseWindow, FocusNextControl, FocusPreviousControl, Minimize, WINDOW_CONTEXT, Zoom,
-    },
-    assets::Icon,
-    theme::{ActiveTheme as _, Theme},
+    actions::{CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
+    assets::IconName,
+    theme::shadow,
 };
 
 /// The version of the app. `script/bundle` passes the version of a published
@@ -45,11 +48,9 @@ pub fn window_root(theme: &Theme) -> Div {
         .key_context(WINDOW_CONTEXT)
         .on_action(|_: &Minimize, window, _| window.minimize_window())
         .on_action(|_: &Zoom, window, _| window.zoom_window())
-        .on_action(|_: &FocusNextControl, window, cx| window.focus_next(cx))
-        .on_action(|_: &FocusPreviousControl, window, cx| window.focus_prev(cx))
         .size_full()
-        .bg(theme.panel)
-        .text_color(theme.text)
+        .bg(theme.background)
+        .text_color(theme.foreground)
         .text_size(TEXT_SIZE)
         .line_height(relative(1.4))
 }
@@ -60,7 +61,7 @@ pub fn close_window(_: &CloseWindow, window: &mut Window, _: &mut App) {
 }
 
 /// Draws an icon in one color.
-pub fn icon(icon: Icon, color: Hsla) -> impl IntoElement {
+pub fn icon(icon: IconName, color: Hsla) -> impl IntoElement {
     svg()
         .path(icon.path())
         .size(px(16.))
@@ -77,7 +78,7 @@ pub fn control(
     label: impl Into<SharedString>,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let focus_ring = theme.focus_ring;
+    let focus_ring = theme.ring;
     div()
         .id(id)
         .role(role)
@@ -85,7 +86,7 @@ pub fn control(
         .key_context(BUTTON_CONTEXT)
         .tab_index(0)
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(gpui_kit::transparent_black())
         .focus_visible(move |style| style.border_color(focus_ring))
         // In the title bar, the event would also move the window.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -97,7 +98,7 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     hint: Option<SharedString>,
-    icon: Option<Icon>,
+    icon: Option<IconName>,
     shows_label: bool,
     toggled: Option<bool>,
     is_primary: bool,
@@ -123,14 +124,18 @@ impl Button {
     }
 
     /// Creates a button that shows only an icon. A tooltip shows the label.
-    pub fn icon_only(id: impl Into<ElementId>, label: impl Into<SharedString>, icon: Icon) -> Self {
+    pub fn icon_only(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        icon: IconName,
+    ) -> Self {
         Self {
             shows_label: false,
             ..Self::new(id, label).icon(icon)
         }
     }
 
-    pub fn icon(mut self, icon: Icon) -> Self {
+    pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -176,8 +181,12 @@ impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let is_inverted = self.is_primary || self.toggled == Some(true);
-        let color = if is_inverted { theme.panel } else { theme.text };
-        let (active, background, hover) = (theme.active, theme.control, theme.hover);
+        let color = if is_inverted {
+            theme.background
+        } else {
+            theme.foreground
+        };
+        let (active, background, hover) = (theme.primary, theme.secondary, theme.accent);
         let hint = match (self.shows_label, self.hint) {
             (true, hint) => hint,
             (false, None) => Some(self.label.clone()),
@@ -222,7 +231,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
     theme: &Theme,
     on_select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> Stateful<Div> {
-    let (selection, hover) = (theme.panel, theme.hover);
+    let (selection, hover) = (theme.background, theme.accent);
     div()
         .id(label)
         .role(Role::RadioGroup)
@@ -231,7 +240,7 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
         .flex_none()
         .p(px(2.))
         .rounded(px(7.))
-        .bg(theme.control)
+        .bg(theme.secondary)
         .children(options.iter().map(|&option| {
             let is_selected = option == selected;
             let label = option_label(option);
@@ -244,9 +253,9 @@ pub fn radio_group<T: Copy + PartialEq + 'static>(
                 .px_2()
                 .rounded(px(5.))
                 .text_color(if is_selected {
-                    theme.text
+                    theme.foreground
                 } else {
-                    theme.text_muted
+                    theme.muted_foreground
                 })
                 .map(|this| {
                     if is_selected {
@@ -277,7 +286,7 @@ struct Tooltip(SharedString);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        floating(cx.theme())
+        floating(cx)
             .px_2()
             .py_1()
             .text_size(px(11.5))
@@ -286,18 +295,19 @@ impl Render for Tooltip {
 }
 
 /// Creates a surface that appears above other content.
-pub fn floating(theme: &Theme) -> Div {
+pub fn floating(cx: &App) -> Div {
+    let theme = cx.theme();
     div()
-        .bg(theme.floating)
+        .bg(theme.popover)
         .border_1()
         .border_color(theme.border)
         .rounded(px(7.))
-        .shadow(vec![gpui::BoxShadow {
-            color: theme.shadow,
-            offset: gpui::point(px(0.), px(4.)),
+        .shadow(vec![gpui_kit::BoxShadow {
+            color: shadow(cx),
+            offset: gpui_kit::point(px(0.), px(4.)),
             blur_radius: px(14.),
             spread_radius: px(0.),
             inset: false,
         }])
-        .text_color(theme.text)
+        .text_color(theme.foreground)
 }

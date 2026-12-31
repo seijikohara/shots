@@ -1,6 +1,6 @@
 //! A small window with an image that stays above all other windows.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, DisplayId, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
     Pixels, Render, ScrollEvent, Size, Window, WindowBounds, WindowKind, WindowOptions, canvas,
     div, point, prelude::*, px, size,
@@ -9,11 +9,10 @@ use shots_document::Pixels as _;
 use shots_macos::NativeWindow;
 
 use crate::{
-    assets::Icon,
+    assets::IconName,
     output::{Job, OutputError},
     painter::{paint_image, release},
     picture::{Picture, Thumbnail},
-    theme::ActiveTheme as _,
     ui::components::{Button, floating, tooltip},
     windows,
 };
@@ -152,7 +151,7 @@ impl Render for Pin {
         div()
             .id("pin")
             .group("pin")
-            .role(gpui::Role::Image)
+            .role(gpui_kit::Role::Image)
             .aria_label("Pinned screenshot")
             .relative()
             .size_full()
@@ -178,8 +177,8 @@ impl Render for Pin {
                     .invisible()
                     .group_hover("pin", |style| style.visible())
                     .child(
-                        floating(cx.theme()).child(
-                            Button::icon_only("close", "Close", Icon::Close)
+                        floating(cx).child(
+                            Button::icon_only("close", "Close", IconName::Close)
                                 .on_click(|_, window, _| window.remove_window()),
                         ),
                     ),

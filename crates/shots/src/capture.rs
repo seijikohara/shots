@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_channel::oneshot;
 use futures_util::future::{FutureExt as _, Shared};
-use gpui::{
+use gpui_kit::{
     App, AppContext as _, BackgroundExecutor, Bounds, FutureExt as _, Global, Task, WindowHandle,
     point, px, size,
 };
@@ -472,13 +472,12 @@ fn copy_text(picture: &Picture, area: Rect, cx: &mut App) {
 mod tests {
     use std::{cell::Cell, path::PathBuf};
 
-    use gpui::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
+    use gpui_kit::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext};
     use shots_document::rect;
 
     use super::*;
     use crate::{
-        actions, fixtures,
-        theme::Theme,
+        actions, fixtures, theme,
         ui::{editor::Editor, toast::Toast},
     };
 
@@ -486,7 +485,8 @@ mod tests {
     /// for each picture until `end`.
     fn scroll(end: usize, cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.set_global(Theme::dark());
+            gpui_kit::init(cx);
+            theme::init(cx);
             cx.set_global(Settings::default());
             cx.global_mut::<Settings>().sound = CaptureSound::Off;
             actions::init(cx);
@@ -528,17 +528,11 @@ mod tests {
 
     /// Returns the heights of the images in the open editors.
     fn editors(cx: &mut TestAppContext) -> Vec<usize> {
-        let windows = cx.windows().into_iter();
-        let editors: Vec<_> = windows
-            .filter_map(|window| window.downcast::<Editor>())
-            .collect();
-        editors
-            .into_iter()
-            .map(|editor| {
-                let image = editor.read_with(cx, |editor, _| editor.visible_image());
-                image.unwrap()().height()
-            })
-            .collect()
+        cx.update(|cx| {
+            let editors = windows::windows_with::<Editor>(cx).into_iter();
+            let images = editors.map(|(_, editor)| editor.read(cx).visible_image()().height());
+            images.collect()
+        })
     }
 
     /// Returns the text of the visible message.
@@ -557,7 +551,7 @@ mod tests {
         cx.update(|cx| matches!(cx.default_global::<Progress>().stage, Stage::Idle))
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_button_ends_a_scroll_capture(cx: &mut TestAppContext) {
         scroll(200, cx);
         wait(1, cx);
@@ -568,7 +562,7 @@ mod tests {
         assert!(is_idle(cx));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_same_command_ends_a_scroll_capture(cx: &mut TestAppContext) {
         scroll(200, cx);
         wait(1, cx);
@@ -584,7 +578,7 @@ mod tests {
         assert!(is_idle(cx));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_canceled_scroll_capture_has_no_image(cx: &mut TestAppContext) {
         scroll(200, cx);
         wait(1, cx);
@@ -607,7 +601,7 @@ mod tests {
         file
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn an_editor_shows_a_long_image_after_a_failure(cx: &mut TestAppContext) {
         const FAILURE: &str = "Cannot save the image: the file is not accessible: \
             Not a directory (os error 20). The image is open in the editor";
@@ -631,15 +625,15 @@ mod tests {
         std::fs::remove_file(file).unwrap();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn an_editor_asks_before_a_long_image_is_lost(cx: &mut TestAppContext) {
         scroll(200, cx);
         let file = select_missing_folder("lost", cx);
         wait(1, cx);
         click("scroll-done", cx);
-        let editor = |window: &AnyWindowHandle| window.downcast::<Editor>().is_some();
-        let window = cx.windows().into_iter().find(editor).unwrap();
-        let mut window = VisualTestContext::from_window(window, cx);
+        let (window, _) = cx.update(|cx| windows::windows_with::<Editor>(cx).remove(0));
+        let mut editor = VisualTestContext::from_window(window, cx);
+        let window = &mut editor;
         window.dispatch_action(actions::CloseWindow);
         window.run_until_parked();
         assert_eq!(window.pending_prompt().unwrap().0, "Save the screenshot?");
@@ -648,8 +642,6 @@ mod tests {
         assert_eq!(editors(cx), [500]);
 
         // The clipboard has the image too.
-        let mut window =
-            VisualTestContext::from_window(cx.windows().into_iter().find(editor).unwrap(), cx);
         window.dispatch_action(actions::CopyImage);
         window.run_until_parked();
         window.dispatch_action(actions::CloseWindow);
@@ -658,7 +650,7 @@ mod tests {
         std::fs::remove_file(file).unwrap();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn an_output_runs_until_all_outputs_end(cx: &mut TestAppContext) {
         let is_running = |cx: &mut TestAppContext| cx.update(|cx| running_output(cx).is_some());
         // The outputs end in both orders.
@@ -684,7 +676,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_normal_capture_has_no_editor_after_a_failure(cx: &mut TestAppContext) {
         scroll(200, cx);
         click("scroll-cancel", cx);
@@ -697,7 +689,7 @@ mod tests {
         std::fs::remove_file(file).unwrap();
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_limit_ends_a_scroll_capture_with_a_message(cx: &mut TestAppContext) {
         scroll(200, cx);
         wait(61, cx);

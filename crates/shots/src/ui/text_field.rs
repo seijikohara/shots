@@ -2,11 +2,12 @@
 
 use std::ops::Range;
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
     MouseMoveEvent, Pixels, Render, Role, ShapedLine, SharedString, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, size,
+    UTF16Selection, Window, canvas, component::ActiveTheme as _, div, fill, point, prelude::*, px,
+    size,
 };
 use shots_document::TextShaper as _;
 use shots_macos::CoreTextShaper;
@@ -17,7 +18,7 @@ use crate::{
         LineStart, NewLine, Paste, PasteText, Right, SelectAll, SelectAllText, SelectDown,
         SelectLeft, SelectRight, SelectUp, TEXT_CONTEXT, Up,
     },
-    theme::{ActiveTheme as _, guide},
+    theme::guide,
     ui::{
         components::{CONTROL_HEIGHT, TEXT_SIZE},
         text_edit::{Motion, TextEdit},
@@ -43,7 +44,7 @@ pub struct TextField {
     placeholder: SharedString,
     edit: TextEdit,
     /// The line and the position of its start in the last frame.
-    line: Option<(ShapedLine, gpui::Point<Pixels>)>,
+    line: Option<(ShapedLine, gpui_kit::Point<Pixels>)>,
 }
 
 impl EventEmitter<TextFieldEvent> for TextField {}
@@ -115,7 +116,7 @@ impl TextField {
     }
 
     /// Returns the byte of the text at a position in the window.
-    fn index_at(&self, position: gpui::Point<Pixels>) -> usize {
+    fn index_at(&self, position: gpui_kit::Point<Pixels>) -> usize {
         self.line.as_ref().map_or(0, |(line, origin)| {
             line.closest_index_for_x(position.x - origin.x)
         })
@@ -152,9 +153,9 @@ impl TextField {
         let theme = cx.theme();
         let is_empty = self.edit.text().is_empty();
         let (text, color) = if is_empty {
-            (self.placeholder.clone(), theme.text_muted)
+            (self.placeholder.clone(), theme.muted_foreground)
         } else {
-            (self.edit.text().to_owned().into(), theme.text)
+            (self.edit.text().to_owned().into(), theme.foreground)
         };
         let run = TextRun {
             len: text.len(),
@@ -226,7 +227,7 @@ impl TextField {
 /// A line of text at its position in the window.
 struct ShapedLineLayout {
     line: ShapedLine,
-    origin: gpui::Point<Pixels>,
+    origin: gpui_kit::Point<Pixels>,
     /// The distance between the start of the line and the insertion point.
     caret: Pixels,
 }
@@ -254,7 +255,7 @@ impl Render for TextField {
                 })))+
             };
         }
-        let focus_ring = cx.theme().focus_ring;
+        let focus_ring = cx.theme().ring;
         let field = div()
             .id(self.label.clone())
             .role(Role::TextInput)
@@ -270,8 +271,8 @@ impl Render for TextField {
             .py(px(3.))
             .rounded(px(6.))
             .border_1()
-            .border_color(gpui::transparent_black())
-            .bg(cx.theme().control)
+            .border_color(gpui_kit::transparent_black())
+            .bg(cx.theme().secondary)
             .cursor(CursorStyle::IBeam)
             .focus(move |style| style.border_color(focus_ring));
         let field = motions!(field,
@@ -411,7 +412,7 @@ impl EntityInputHandler for TextField {
 
     fn character_index_for_point(
         &mut self,
-        position: gpui::Point<Pixels>,
+        position: gpui_kit::Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {

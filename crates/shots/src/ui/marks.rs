@@ -1,6 +1,6 @@
 //! Guides on top of a screenshot. They are never part of an exported image.
 
-use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
+use gpui_kit::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
 
 use crate::theme::guide;
 
@@ -13,8 +13,8 @@ const THICKNESS: Pixels = px(1.);
 /// Draws marks outside the corners of an area, like the marks where a print
 /// shop cuts the paper. A dark edge makes them visible on every image.
 pub fn paint_crop_marks(area: Bounds<Pixels>, window: &mut Window) {
-    let edge = gpui::black().opacity(0.45);
-    for (color, extra) in [(edge, px(1.)), (gpui::white(), px(0.))] {
+    let edge = gpui_kit::black().opacity(0.45);
+    for (color, extra) in [(edge, px(1.)), (gpui_kit::white(), px(0.))] {
         for (x, outward_x) in [(area.left(), -1.), (area.right(), 1.)] {
             for (y, outward_y) in [(area.top(), -1.), (area.bottom(), 1.)] {
                 let horizontal = line(point(x + GAP * outward_x, y), LENGTH * outward_x, px(0.));
@@ -39,7 +39,7 @@ fn line(start: Point<Pixels>, width: Pixels, height: Pixels) -> Bounds<Pixels> {
 
 /// Draws the border of an area.
 pub fn paint_frame(area: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    window.paint_quad(gpui::outline(area, color, gpui::BorderStyle::Solid));
+    window.paint_quad(gpui_kit::outline(area, color, gpui_kit::BorderStyle::Solid));
 }
 
 /// Draws the point that changes the size of a shape.
@@ -49,13 +49,13 @@ pub fn paint_handle(center: Point<Pixels>, window: &mut Window) {
         center - point(RADIUS, RADIUS),
         size(RADIUS * 2., RADIUS * 2.),
     );
-    window.paint_quad(gpui::quad(
+    window.paint_quad(gpui_kit::quad(
         area,
         RADIUS,
-        gpui::white(),
+        gpui_kit::white(),
         px(1.5),
         guide(),
-        gpui::BorderStyle::Solid,
+        gpui_kit::BorderStyle::Solid,
     ));
 }
 

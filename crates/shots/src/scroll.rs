@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_channel::oneshot;
-use gpui::{BackgroundExecutor, FutureExt as _};
+use gpui_kit::{BackgroundExecutor, FutureExt as _};
 use shots_document::{Step, StitchError, Stitcher, Unclear};
 use shots_macos::{Capture, Error};
 
@@ -155,7 +155,7 @@ mod tests {
         rc::Rc,
     };
 
-    use gpui::TestAppContext;
+    use gpui_kit::TestAppContext;
     use shots_document::{Bitmap, Pixels as _, rect};
 
     use super::*;
@@ -212,7 +212,7 @@ mod tests {
         output.take().expect("the capture ended").unwrap()
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_user_ends_the_capture(cx: &mut TestAppContext) {
         let (end, status, output) = start(pictures(vec![0, 40, 130, 200]), cx);
         assert_eq!(status.get().height, HEIGHT);
@@ -265,7 +265,7 @@ mod tests {
         time.get().unwrap()
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_time_of_the_comparison_shortens_the_pause(cx: &mut TestAppContext) {
         assert_eq!(time_of_movements(5, Duration::ZERO, cx), 5 * INTERVAL);
         let short = Duration::from_millis(60);
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(time_of_movements(5, long, cx), INTERVAL + 4 * long);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_missing_part_causes_a_warning(cx: &mut TestAppContext) {
         const WARNING: &str = "The image ends at the last clear position: \
             the content moved too far. Scroll more slowly";
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(recording.warning().as_deref(), Some(WARNING));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn rows_that_look_the_same_cause_a_warning(cx: &mut TestAppContext) {
         const REPETITION: &str = "Rows can be missing, because many rows look the same. \
             Scroll slowly or select a larger area";
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(recording.warning(), Some(expected));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_return_after_a_fast_movement_completes_the_image(cx: &mut TestAppContext) {
         let tops = vec![0, 40, 700, 600, 500, 400, 300, 100, 200, 300];
         let (end, status, output) = start(pictures(tops), cx);
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(recording.picture.height(), 300 + HEIGHT);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn the_status_explains_an_unclear_position(cx: &mut TestAppContext) {
         // Every line has the same content.
         let line = [
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(status.get().unclear, Some(Unclear::Repetition));
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_forgotten_capture_ends(cx: &mut TestAppContext) {
         let (_end, _, output) = start(pictures(vec![0, 40]), cx);
         wait(599, cx);
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(recording.picture.height(), 40 + HEIGHT);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_movement_without_new_content_does_not_extend_the_time(cx: &mut TestAppContext) {
         const STEP: Duration = Duration::from_secs(6);
         let tops = [0, 40].into_iter().cycle().take(100).collect();
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(recording.picture.height(), 40 + HEIGHT);
     }
 
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_later_error_keeps_the_image(cx: &mut TestAppContext) {
         let (pictures, count) = (pictures(vec![0, 40, 90]), Cell::new(0));
         let capture = async move || match count.replace(count.get() + 1) {

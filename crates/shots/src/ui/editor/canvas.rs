@@ -1,6 +1,6 @@
 //! Draws the screenshot, the annotations, and the guides.
 
-use gpui::{
+use gpui_kit::{
     Bounds, ContentMask, Context, ElementInputHandler, IntoElement, PinchEvent, Pixels,
     ScrollEvent, Window, canvas, fill, point, prelude::*, px, size,
 };
@@ -77,7 +77,7 @@ impl Editor {
     fn zoom_by(
         &mut self,
         factor: f32,
-        anchor: gpui::Point<Pixels>,
+        anchor: gpui_kit::Point<Pixels>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -101,13 +101,13 @@ impl Editor {
 
     pub(super) fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
         self.zoom = None;
-        self.pan = gpui::Point::default();
+        self.pan = gpui_kit::Point::default();
         cx.notify();
     }
 
     pub(super) fn show_actual_size(&mut self, cx: &mut Context<Self>) {
         self.zoom = Some(1. / self.picture.scale());
-        self.pan = gpui::Point::default();
+        self.pan = gpui_kit::Point::default();
         cx.notify();
     }
 
@@ -256,7 +256,7 @@ impl Editor {
         };
         let area = view.area(crop);
         let image = view.area(self.picture.area());
-        paint_shade(image, Some(area), gpui::black().opacity(0.55), window);
+        paint_shade(image, Some(area), gpui_kit::black().opacity(0.55), window);
         paint_frame(area, guide(), window);
         paint_crop_marks(area, window);
         for handle in Handle::BOX {

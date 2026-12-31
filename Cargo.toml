@@ -14,9 +14,8 @@ publish = false
 shots_document = { path = "crates/shots_document" }
 shots_macos = { path = "crates/shots_macos" }
 
-# `gpui` and `gpui_platform` share types. Upgrade both crates together.
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+# The library contains GPUI, so the app always has a matching version of both.
+gpui-kit = "1.2.0"
 
 anyhow = "1"
 block2 = "0.6"

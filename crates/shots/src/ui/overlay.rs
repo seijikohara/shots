@@ -3,7 +3,7 @@
 //! Every display gets a window with its frozen picture, so the content of the
 //! screen does not change during the selection.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, KeyDownEvent,
     KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, fill, point, prelude::*,
@@ -16,7 +16,7 @@ use crate::{
     capture,
     painter::{View, hsla, paint_image},
     picture::Picture,
-    theme::{ActiveTheme as _, guide, tabular_digits},
+    theme::{guide, tabular_digits},
     ui::{
         components::floating,
         marks::{paint_crop_marks, paint_frame, paint_shade},
@@ -348,7 +348,7 @@ impl Overlay {
 
     fn view(&self, selection: &Selection) -> View {
         View {
-            origin: gpui::Point::default(),
+            origin: gpui_kit::Point::default(),
             zoom: 1. / selection.picture(self.index).scale(),
         }
     }
@@ -428,7 +428,7 @@ impl Overlay {
         let picture = selection.picture(self.index);
         paint_image(picture.image().clone(), bounds, bounds, window);
         let view = self.view(selection);
-        let shade = gpui::black().opacity(0.4);
+        let shade = gpui_kit::black().opacity(0.4);
         if !self.is_active(selection) {
             paint_shade(bounds, None, shade, window);
             return;
@@ -466,7 +466,7 @@ impl Overlay {
         let content = size(side, side + LOUPE_CAPTION_HEIGHT);
         let origin = loupe_origin(pointer, content, window.viewport_size());
         let caption = |text: String| {
-            floating(cx.theme())
+            floating(cx)
                 .shadow_none()
                 .px_2()
                 .rounded_full()
@@ -502,10 +502,10 @@ impl Overlay {
 /// Returns the position of the loupe next to the pointer. The loupe stays on
 /// the display.
 fn loupe_origin(
-    pointer: gpui::Point<Pixels>,
-    content: gpui::Size<Pixels>,
-    display: gpui::Size<Pixels>,
-) -> gpui::Point<Pixels> {
+    pointer: gpui_kit::Point<Pixels>,
+    content: gpui_kit::Size<Pixels>,
+    display: gpui_kit::Size<Pixels>,
+) -> gpui_kit::Point<Pixels> {
     let place = |pointer: Pixels, length: Pixels, display: Pixels| {
         let after = pointer + LOUPE_DISTANCE;
         if after + length <= display {
@@ -539,15 +539,18 @@ fn paint_loupe(picture: &Picture, position: Point, bounds: Bounds<Pixels>, windo
     };
     // The dark edge follows the squares.
     for (x, y) in cells() {
-        window.paint_quad(fill(cell(x, y).dilate(px(1.5)), gpui::black().opacity(0.8)));
+        window.paint_quad(fill(
+            cell(x, y).dilate(px(1.5)),
+            gpui_kit::black().opacity(0.8),
+        ));
     }
     for (x, y) in cells() {
         let color = color_at(picture, center_x + x, center_y + y);
-        window.paint_quad(fill(cell(x, y), color.map_or(gpui::black(), hsla)));
+        window.paint_quad(fill(cell(x, y), color.map_or(gpui_kit::black(), hsla)));
     }
     let center = cell(0, 0);
-    paint_frame(center.dilate(px(1.)), gpui::black(), window);
-    paint_frame(center, gpui::white(), window);
+    paint_frame(center.dilate(px(1.)), gpui_kit::black(), window);
+    paint_frame(center, gpui_kit::white(), window);
 }
 
 impl Render for Overlay {
@@ -608,13 +611,7 @@ impl Render for Overlay {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(
-                            floating(cx.theme())
-                                .px_3()
-                                .py_1p5()
-                                .text_size(px(13.))
-                                .child(hint),
-                        ),
+                        .child(floating(cx).px_3().py_1p5().text_size(px(13.)).child(hint)),
                 )
             })
     }
@@ -732,7 +729,7 @@ mod tests {
         let content = size(px(136.), px(188.));
         for x in [0., 200., 399.] {
             for y in [0., 150., 299.] {
-                let origin = loupe_origin(gpui::point(px(x), px(y)), content, display);
+                let origin = loupe_origin(gpui_kit::point(px(x), px(y)), content, display);
                 assert!(origin.x >= px(0.) && origin.x + content.width <= display.width);
                 assert!(origin.y >= px(0.) && origin.y + content.height <= display.height);
             }

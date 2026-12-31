@@ -7,11 +7,11 @@ mod input;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures_channel::oneshot;
-use gpui::{
+use gpui_kit::{
     App, AsyncWindowContext, Bounds, Context, CursorStyle, FocusHandle, Focusable, Global,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
-    PromptButton, PromptLevel, Render, SharedString, Subscription, Task, WeakEntity, Window, div,
-    prelude::*, px,
+    PromptButton, PromptLevel, Render, SharedString, Subscription, Task, WeakEntity, Window,
+    component::ActiveTheme as _, div, prelude::*, px,
 };
 use jiff::ZonedDateTime;
 use shots_document::{
@@ -32,7 +32,7 @@ use crate::{
     painter::{Painter, View},
     picture::{Picture, Thumbnail},
     settings::Settings,
-    theme::{ActiveTheme as _, follow_appearance},
+    theme::{desk, follow_appearance},
     ui::{components::window_root, pin, text_edit::TextEdit, toast},
 };
 
@@ -144,7 +144,7 @@ pub struct Editor {
     zoom: Option<f32>,
     /// The distance between the center of the image and the center of the
     /// window.
-    pan: gpui::Point<Pixels>,
+    pan: gpui_kit::Point<Pixels>,
     viewport: Bounds<Pixels>,
     cursor: CursorStyle,
     /// The file that `Save` replaces.
@@ -202,7 +202,7 @@ impl Editor {
             text: None,
             crop: None,
             zoom: None,
-            pan: gpui::Point::default(),
+            pan: gpui_kit::Point::default(),
             viewport: Bounds::default(),
             cursor: CursorStyle::Arrow,
             file,
@@ -229,10 +229,10 @@ impl Editor {
     }
 
     /// Returns the size of the image in points of the display.
-    pub fn natural_size(picture: &Picture, state: &State) -> gpui::Size<Pixels> {
+    pub fn natural_size(picture: &Picture, state: &State) -> gpui_kit::Size<Pixels> {
         let canvas = state.canvas(picture.size());
         let scale = picture.scale();
-        gpui::size(
+        gpui_kit::size(
             px(canvas.size.width / scale),
             px(canvas.size.height / scale),
         )
@@ -338,7 +338,7 @@ impl Editor {
             .retain(|id| document.annotation(*id).is_some());
     }
 
-    fn handle_at(&self, position: gpui::Point<Pixels>, view: View) -> Option<Handle> {
+    fn handle_at(&self, position: gpui_kit::Point<Pixels>, view: View) -> Option<Handle> {
         let annotation = self.single_selection()?;
         let bounds = self.bounds_of(annotation);
         nearest_handle(annotation.handles(bounds), position, view)
@@ -626,7 +626,12 @@ impl Editor {
         self.apply_crop(cx);
     }
 
-    fn update_cursor(&mut self, position: gpui::Point<Pixels>, view: View, cx: &mut Context<Self>) {
+    fn update_cursor(
+        &mut self,
+        position: gpui_kit::Point<Pixels>,
+        view: View,
+        cx: &mut Context<Self>,
+    ) {
         let cursor = self.cursor_at(position, view, self.tool);
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -634,7 +639,7 @@ impl Editor {
         }
     }
 
-    fn cursor_at(&self, position: gpui::Point<Pixels>, view: View, tool: Tool) -> CursorStyle {
+    fn cursor_at(&self, position: gpui_kit::Point<Pixels>, view: View, tool: Tool) -> CursorStyle {
         let image_position = view.to_image(position);
         if let Some((id, _)) = &self.text {
             let is_in_text = self
@@ -677,13 +682,13 @@ impl Editor {
         self.crop.is_some_and(|crop| crop != self.picture.area())
     }
 
-    fn crop_handle_at(&self, position: gpui::Point<Pixels>, view: View) -> Option<Handle> {
+    fn crop_handle_at(&self, position: gpui_kit::Point<Pixels>, view: View) -> Option<Handle> {
         let crop = self.crop?;
         let handles = Handle::BOX.map(|handle| (handle, handle.position(crop)));
         nearest_handle(handles, position, view)
     }
 
-    fn start_crop_gesture(&mut self, position: gpui::Point<Pixels>, view: View) {
+    fn start_crop_gesture(&mut self, position: gpui_kit::Point<Pixels>, view: View) {
         let start = view.to_image(position);
         let original = self.crop.unwrap_or_else(|| self.document.visible_area());
         self.gesture = Some(match self.crop_handle_at(position, view) {
@@ -1391,7 +1396,7 @@ impl Editor {
     /// Opens files that the user drops on the window.
     fn open_dropped(
         &mut self,
-        files: &gpui::ExternalPaths,
+        files: &gpui_kit::ExternalPaths,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1424,7 +1429,7 @@ impl Editor {
 /// Returns the handle that the pointer reaches.
 fn nearest_handle(
     handles: impl IntoIterator<Item = (Handle, Point)>,
-    position: gpui::Point<Pixels>,
+    position: gpui_kit::Point<Pixels>,
     view: View,
 ) -> Option<Handle> {
     handles
@@ -1517,12 +1522,12 @@ impl Render for Editor {
                     .child(
                         div()
                             .id("canvas")
-                            .role(gpui::Role::Canvas)
+                            .role(gpui_kit::Role::Canvas)
                             .aria_label("Screenshot")
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .bg(theme.desk)
+                            .bg(desk(cx))
                             .cursor(self.cursor)
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                             .on_mouse_move(cx.listener(Self::on_mouse_move))

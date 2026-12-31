@@ -1,6 +1,6 @@
 //! Commands, key bindings, and menus.
 
-use gpui::{
+use gpui_kit::{
     Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
 };
 use shots_document::Tool;
@@ -54,10 +54,6 @@ actions!(
         Minimize,
         /// Resizes the window to fit the screen.
         Zoom,
-        /// Moves the keyboard focus to the next control.
-        FocusNextControl,
-        /// Moves the keyboard focus to the previous control.
-        FocusPreviousControl,
     ]
 );
 
@@ -198,8 +194,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-n", NewFromClipboard, None),
         KeyBinding::new("cmd-w", CloseWindow, window),
         KeyBinding::new("cmd-m", Minimize, window),
-        KeyBinding::new("tab", FocusNextControl, window),
-        KeyBinding::new("shift-tab", FocusPreviousControl, window),
     ]);
     cx.bind_keys([
         KeyBinding::new("cmd-z", Undo, editor),

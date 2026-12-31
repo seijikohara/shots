@@ -2,14 +2,15 @@
 
 use std::time::Duration;
 
-use gpui::{
-    App, Context, FocusHandle, Render, Subscription, Task, Window, div, prelude::*, px, size,
+use gpui_kit::{
+    App, Context, FocusHandle, Render, Subscription, Task, Window, component::ActiveTheme as _,
+    div, prelude::*, px, size,
 };
 use shots_macos::{has_screen_access, open_screen_access_settings, request_screen_access};
 
 use crate::{
-    assets::Icon,
-    theme::{ActiveTheme as _, follow_appearance},
+    assets::IconName,
+    theme::follow_appearance,
     ui::{
         components::{Button, close_window, window_root},
         toast,
@@ -17,7 +18,7 @@ use crate::{
     windows,
 };
 
-const SIZE: gpui::Size<gpui::Pixels> = size(px(460.), px(330.));
+const SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(460.), px(330.));
 /// The time between two checks of the permission.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -80,7 +81,7 @@ impl Render for Permission {
                     div()
                         .w(px(14.))
                         .flex_none()
-                        .text_color(theme.text_muted)
+                        .text_color(theme.muted_foreground)
                         .child(format!("{number}.")),
                 )
                 .child(div().flex_1().min_w_0().child(*step))
@@ -96,10 +97,10 @@ impl Render for Permission {
             .child(
                 div()
                     .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Shots needs access to the screen"),
             )
-            .child(div().text_color(theme.text_muted).child(
+            .child(div().text_color(theme.muted_foreground).child(
                 "macOS asks for this permission before an app can take a picture of the screen. \
                  Shots has no network functions, so your screenshots stay on this Mac.",
             ))
@@ -116,7 +117,7 @@ impl Render for Permission {
                     )
                     .child(
                         Button::new("open-settings", "Open System Settings")
-                            .icon(Icon::Shield)
+                            .icon(IconName::Shield)
                             .primary()
                             .on_click(|_, _, _| open_screen_access_settings()),
                     ),

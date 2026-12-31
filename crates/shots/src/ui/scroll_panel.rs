@@ -1,6 +1,6 @@
 //! The panel that ends a capture while the user scrolls.
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, Context, DisplayId, Pixels, Point, Render, Size, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     prelude::*, px, size,
@@ -11,7 +11,7 @@ use shots_macos::NativeWindow;
 use crate::{
     capture,
     scroll::Status,
-    theme::{ActiveTheme as _, tabular_digits},
+    theme::tabular_digits,
     ui::components::{Button, floating},
     windows,
 };
@@ -55,8 +55,8 @@ impl ScrollPanel {
 pub async fn open(
     area: Bounds<Pixels>,
     display_id: Option<DisplayId>,
-    cx: &mut gpui::AsyncApp,
-) -> gpui::Result<WindowHandle<ScrollPanel>> {
+    cx: &mut gpui_kit::AsyncApp,
+) -> gpui_kit::Result<WindowHandle<ScrollPanel>> {
     let window = cx.update(|cx: &mut App| {
         let origin = origin(area, windows::display_size(display_id, cx));
         let options = WindowOptions {
@@ -115,7 +115,7 @@ impl Render for ScrollPanel {
             .justify_center()
             .text_size(px(13.))
             .child(
-                floating(cx.theme())
+                floating(cx)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -125,7 +125,7 @@ impl Render for ScrollPanel {
                     .child(
                         div()
                             .id("scroll-status")
-                            .role(gpui::Role::Status)
+                            .role(gpui_kit::Role::Status)
                             .aria_label(text.clone())
                             .mr_2()
                             .font_features(tabular_digits())

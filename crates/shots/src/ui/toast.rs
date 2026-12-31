@@ -2,7 +2,7 @@
 
 use std::{fmt::Display, path::PathBuf, time::Duration};
 
-use gpui::{
+use gpui_kit::{
     App, Bounds, ClipboardItem, Context, Global, Render, SharedString, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     prelude::*, px, size,
@@ -11,16 +11,15 @@ use shots_macos::{NativeWindow, TextLine, reveal_in_finder};
 
 use crate::{
     settings::{CaptureKind, Settings},
-    theme::ActiveTheme as _,
     ui::{components::floating, editor::count},
     windows,
 };
 
-const SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(64.));
+const SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(560.), px(64.));
 /// The size for an error or a warning, which can have six lines.
-pub const ERROR_SIZE: gpui::Size<gpui::Pixels> = size(px(560.), px(152.));
+pub const ERROR_SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(560.), px(152.));
 /// The distance to the lower edge of the display.
-const MARGIN: gpui::Pixels = px(110.);
+const MARGIN: gpui_kit::Pixels = px(110.);
 const DURATION: Duration = Duration::from_secs(3);
 /// The user needs more time to read an error.
 const ERROR_DURATION: Duration = Duration::from_secs(8);
@@ -176,7 +175,7 @@ impl Render for Toast {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("toast")
-            .role(gpui::Role::Status)
+            .role(gpui_kit::Role::Status)
             .aria_label(self.message.clone())
             .size_full()
             .flex()
@@ -189,7 +188,7 @@ impl Render for Toast {
                 window.remove_window();
             }))
             .child(
-                floating(cx.theme())
+                floating(cx)
                     .max_w(SIZE.width - px(32.))
                     .px_4()
                     .py_2()

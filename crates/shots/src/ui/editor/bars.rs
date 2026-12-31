@@ -1,8 +1,8 @@
 //! The controls around the image.
 
-use gpui::{
+use gpui_kit::{
     AnyElement, Context, Hsla, IntoElement, MouseButton, Role, SharedString, Toggled, Window,
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
+    canvas, component::Theme, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
 use shots_document::{
     Annotation, AnnotationId, Color, Fill, Method, Rect, Shape, Stamp, Style, Tool,
@@ -14,21 +14,21 @@ use crate::{
         BringToFront, CopyImage, CopyText, Delete, Pin, RedactPrivateText, Redo, Save, SelectTool,
         SendToBack, TOOLS, Undo, ZoomIn, ZoomOut, ZoomToFit, dispatch,
     },
-    assets::Icon,
+    assets::IconName,
     output::DragFile,
     painter::{Painter, View, hsla},
     settings::Settings,
-    theme::{Theme, guide, tabular_digits},
+    theme::{guide, tabular_digits},
     ui::components::{Button, control, divider, radio_group, tooltip},
 };
 
-const TITLE_BAR_HEIGHT: gpui::Pixels = px(46.);
-const STATUS_BAR_HEIGHT: gpui::Pixels = px(34.);
+const TITLE_BAR_HEIGHT: gpui_kit::Pixels = px(46.);
+const STATUS_BAR_HEIGHT: gpui_kit::Pixels = px(34.);
 /// The space for the buttons that close, minimize, and zoom the window.
-const WINDOW_BUTTONS_WIDTH: gpui::Pixels = px(78.);
-const RAIL_WIDTH: gpui::Pixels = px(46.);
-const TOOL_SIZE: gpui::Pixels = px(32.);
-const SWATCH_SIZE: gpui::Pixels = px(18.);
+const WINDOW_BUTTONS_WIDTH: gpui_kit::Pixels = px(78.);
+const RAIL_WIDTH: gpui_kit::Pixels = px(46.);
+const TOOL_SIZE: gpui_kit::Pixels = px(32.);
+const SWATCH_SIZE: gpui_kit::Pixels = px(18.);
 
 /// The controls that apply to the selection or to the current tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,8 +125,7 @@ struct DragPreview;
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::theme::ActiveTheme as _;
-        crate::ui::components::floating(cx.theme())
+        crate::ui::components::floating(cx)
             .px_2p5()
             .py_1()
             .text_size(px(12.))
@@ -165,13 +164,13 @@ impl Editor {
                 }
             })
             .child(
-                Button::icon_only("undo", "Undo", Icon::Undo)
+                Button::icon_only("undo", "Undo", IconName::Undo)
                     .hint("⌘Z")
                     .enabled(self.document.can_undo())
                     .on_click(dispatch(Undo)),
             )
             .child(
-                Button::icon_only("redo", "Redo", Icon::Redo)
+                Button::icon_only("redo", "Redo", IconName::Redo)
                     .hint("⇧⌘Z")
                     .enabled(self.document.can_redo())
                     .on_click(dispatch(Redo)),
@@ -188,19 +187,19 @@ impl Editor {
                     .children(self.style_controls(theme, cx)),
             )
             .child(
-                Button::icon_only("pin", "Pin above all windows", Icon::Pin)
+                Button::icon_only("pin", "Pin above all windows", IconName::Pin)
                     .hint("⌘P")
                     .on_click(dispatch(Pin)),
             )
             .child(
                 Button::new("copy", "Copy")
-                    .icon(Icon::Copy)
+                    .icon(IconName::Copy)
                     .hint("⇧⌘C")
                     .on_click(dispatch(CopyImage)),
             )
             .child(
                 Button::new("save", "Save")
-                    .icon(Icon::Save)
+                    .icon(IconName::Save)
                     .hint("⌘S")
                     .primary()
                     .on_click(dispatch(Save)),
@@ -267,7 +266,7 @@ impl Editor {
         if controls.filled {
             let is_on = style.filled;
             elements.push(
-                Button::icon_only("filled", "Fill", Icon::Fill)
+                Button::icon_only("filled", "Fill", IconName::Fill)
                     .toggled(is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
@@ -283,7 +282,7 @@ impl Editor {
         if controls.outlined {
             let is_on = style.outlined;
             elements.push(
-                Button::icon_only("outlined", "White border", Icon::Outline)
+                Button::icon_only("outlined", "White border", IconName::Outline)
                     .toggled(is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
@@ -299,7 +298,7 @@ impl Editor {
         if controls.shadow {
             let is_on = style.shadow;
             elements.push(
-                Button::icon_only("shadow", "Shadow", Icon::Shadow)
+                Button::icon_only("shadow", "Shadow", IconName::Shadow)
                     .toggled(is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
@@ -315,7 +314,7 @@ impl Editor {
         if controls.rounded {
             let is_on = options.rounded;
             elements.push(
-                Button::icon_only("rounded", "Round corners", Icon::Corners)
+                Button::icon_only("rounded", "Round corners", IconName::Corners)
                     .toggled(is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
@@ -335,7 +334,7 @@ impl Editor {
         if controls.method {
             elements.push(
                 Button::new("private", "Find private text")
-                    .icon(Icon::Shield)
+                    .icon(IconName::Shield)
                     .hint("⇧⌘X")
                     .enabled(!self.is_working)
                     .on_click(dispatch(RedactPrivateText))
@@ -388,8 +387,12 @@ impl Editor {
         let options = options.map(|(index, (width, name))| {
             // A handle can create a width between the options.
             let is_selected = (style.width - width * scale).abs() < 0.01;
-            let color = if is_selected { theme.panel } else { theme.text };
-            let (active, hover) = (theme.active, theme.hover);
+            let color = if is_selected {
+                theme.background
+            } else {
+                theme.foreground
+            };
+            let (active, hover) = (theme.primary, theme.accent);
             control(name, Role::RadioButton, name, theme)
                 .aria_toggled(Toggled::from(is_selected))
                 .flex()
@@ -510,7 +513,7 @@ impl Editor {
                 .on_click(cx.listener(|this, _, _, cx| this.reset_crop(cx)))
                 .into_any_element(),
             Button::new("apply-crop", "Crop")
-                .icon(Icon::Check)
+                .icon(IconName::Check)
                 .hint("Return")
                 .on_click(cx.listener(|this, _, _, cx| this.apply_crop(cx)))
                 .into_any_element(),
@@ -591,7 +594,7 @@ impl Editor {
         );
         let is_round = backdrop.corner_radius > 0.;
         elements.push(
-            Button::icon_only("backdrop-corners", "Round corners", Icon::Corners)
+            Button::icon_only("backdrop-corners", "Round corners", IconName::Corners)
                 .toggled(is_round)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let corner_radius = if is_round { 0. } else { CORNER_RADIUS * scale };
@@ -607,7 +610,7 @@ impl Editor {
         );
         let shadow = backdrop.shadow;
         elements.push(
-            Button::icon_only("backdrop-shadow", "Shadow", Icon::Shadow)
+            Button::icon_only("backdrop-shadow", "Shadow", IconName::Shadow)
                 .toggled(shadow)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let change = |old: Option<shots_document::Backdrop>| {
@@ -640,7 +643,7 @@ impl Editor {
             .border_color(theme.border)
             .overflow_y_scroll()
             .children(TOOLS.iter().map(|&(tool, name, key)| {
-                Button::icon_only(name, name, Icon::of_tool(tool))
+                Button::icon_only(name, name, IconName::of_tool(tool))
                     .hint(key.to_uppercase())
                     .size(TOOL_SIZE)
                     .toggled(tool == current)
@@ -671,38 +674,38 @@ impl Editor {
                     .min_w_0()
                     .px_2()
                     .truncate()
-                    .text_color(theme.text_muted)
+                    .text_color(theme.muted_foreground)
                     .children(self.notice.clone()),
             )
             .when(!self.selection.is_empty(), |this| {
                 let selected = count(self.selection.len(), "annotation");
-                this.child(div().text_color(theme.text_muted).child(selected))
+                this.child(div().text_color(theme.muted_foreground).child(selected))
                     .child(
-                        Button::icon_only("front", "Bring to front", Icon::Front)
+                        Button::icon_only("front", "Bring to front", IconName::Front)
                             .hint("⇧⌘]")
                             .on_click(dispatch(BringToFront)),
                     )
                     .child(
-                        Button::icon_only("back", "Send to back", Icon::Back)
+                        Button::icon_only("back", "Send to back", IconName::Back)
                             .hint("⇧⌘[")
                             .on_click(dispatch(SendToBack)),
                     )
                     .child(
-                        Button::icon_only("delete", "Delete", Icon::Trash)
+                        Button::icon_only("delete", "Delete", IconName::Trash)
                             .hint("⌫")
                             .on_click(dispatch(Delete)),
                     )
                     .child(divider(theme))
             })
             .child(
-                Button::icon_only("copy-text", "Copy the text of the image", Icon::Scan)
+                Button::icon_only("copy-text", "Copy the text of the image", IconName::Scan)
                     .hint("⌥⌘C")
                     .enabled(!self.is_working)
                     .on_click(dispatch(CopyText)),
             )
             .child(divider(theme))
             .child(
-                Button::icon_only("zoom-out", "Zoom out", Icon::Minus)
+                Button::icon_only("zoom-out", "Zoom out", IconName::Minus)
                     .hint("⌘−")
                     .on_click(dispatch(ZoomOut)),
             )
@@ -717,7 +720,7 @@ impl Editor {
                     .child(format!("{percent}%")),
             )
             .child(
-                Button::icon_only("zoom-in", "Zoom in", Icon::Plus)
+                Button::icon_only("zoom-in", "Zoom in", IconName::Plus)
                     .hint("⌘+")
                     .on_click(dispatch(ZoomIn)),
             )
@@ -728,7 +731,7 @@ impl Editor {
     /// Returns the control for a drag of the image to another app.
     fn drag_source(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = cx.weak_entity();
-        let hover = theme.hover;
+        let hover = theme.accent;
         div()
             .id("drag-image")
             .role(Role::Button)
@@ -742,7 +745,10 @@ impl Editor {
             .rounded(px(6.))
             .cursor_grab()
             .hover(move |style| style.bg(hover))
-            .child(crate::ui::components::icon(Icon::Grip, theme.text_muted))
+            .child(crate::ui::components::icon(
+                IconName::Grip,
+                theme.muted_foreground,
+            ))
             .child("Drag image")
             .on_mouse_down(
                 MouseButton::Left,
@@ -759,15 +765,19 @@ impl Editor {
                 let file = editor
                     .update(cx, |this, _| this.drag_file.take()?.wait())
                     .ok()??;
-                Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(
-                    [(file, false)],
-                )))
+                Some(gpui_kit::ExternalDragPayload::Files(
+                    gpui_kit::FileDragPaths::new([(file, false)]),
+                ))
             })
     }
 }
 
 /// Creates a round button that shows a color.
-fn swatch(name: &'static str, is_selected: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+fn swatch(
+    name: &'static str,
+    is_selected: bool,
+    theme: &Theme,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let ring: Hsla = if is_selected { guide() } else { theme.border };
     control(name, Role::RadioButton, name, theme)
         .aria_toggled(Toggled::from(is_selected))
@@ -787,7 +797,7 @@ fn pixel_size(area: Rect, theme: &Theme) -> impl IntoElement + use<> {
     .into();
     div()
         .flex_none()
-        .text_color(theme.text_muted)
+        .text_color(theme.muted_foreground)
         .font_features(tabular_digits())
         .child(text)
 }

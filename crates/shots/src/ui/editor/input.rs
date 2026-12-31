@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use gpui_kit::{
     Bounds, ClipboardItem, Context, Div, EntityInputHandler, MouseDownEvent, Pixels,
     UTF16Selection, Window, prelude::*, size,
 };
@@ -282,13 +282,13 @@ impl EntityInputHandler for Editor {
         let area = view.area(caret.translated(origin));
         Some(Bounds::new(
             area.origin,
-            size(gpui::px(1.), area.size.height),
+            size(gpui_kit::px(1.), area.size.height),
         ))
     }
 
     fn character_index_for_point(
         &mut self,
-        position: gpui::Point<Pixels>,
+        position: gpui_kit::Point<Pixels>,
         window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {

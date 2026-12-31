@@ -2,21 +2,25 @@
 
 use std::rc::Rc;
 
-use gpui::{
+use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, KeyDownEvent, PathPromptOptions, Render, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*, px, size,
+    SharedString, Subscription, Window,
+    component::{ActiveTheme as _, Theme},
+    div,
+    prelude::*,
+    px, size,
 };
 use shots_macos::{LoginItemStatus, Shortcut};
 
 use crate::{
-    assets::Icon,
+    assets::IconName,
     login_item::{self, LoginItem, MainApp},
     menu_bar,
     settings::{
         AfterCapture, CaptureKind, CaptureSound, Choice, Delay, FileFormat, Resolution, Settings,
         change,
     },
-    theme::{ActiveTheme as _, Theme, follow_appearance},
+    theme::follow_appearance,
     ui::{
         components::{
             BUILD, Button, VERSION, close_window, control, radio_group, tooltip, window_root,
@@ -26,16 +30,16 @@ use crate::{
     windows,
 };
 
-const SIZE: gpui::Size<gpui::Pixels> = size(px(520.), px(694.));
-const LABEL_WIDTH: gpui::Pixels = px(176.);
+const SIZE: gpui_kit::Size<gpui_kit::Pixels> = size(px(520.), px(694.));
+const LABEL_WIDTH: gpui_kit::Pixels = px(176.);
 /// The name of the setting that starts the app at login.
 pub(super) const LOGIN_ITEM_NAME: &str = "Start at login";
 
 /// The name of the setting with the private words.
 pub(super) const PRIVATE_WORDS_NAME: &str = "Private words";
 /// The height of three lines with private words. A longer list scrolls.
-const MAX_WORDS_HEIGHT: gpui::Pixels = px(62.);
-const REMOVE_BUTTON_SIZE: gpui::Pixels = px(18.);
+const MAX_WORDS_HEIGHT: gpui_kit::Pixels = px(62.);
+const REMOVE_BUTTON_SIZE: gpui_kit::Pixels = px(18.);
 
 /// The number of groups of settings.
 const GROUPS: usize = 5;
@@ -159,11 +163,11 @@ impl Preferences {
                     .pl_2()
                     .pr_0p5()
                     .rounded(px(6.))
-                    .bg(theme.control)
+                    .bg(theme.secondary)
                     .child(div().min_w_0().truncate().child(word.to_owned()))
                     .child(
                         div().debug_selector(|| selector).child(
-                            Button::icon_only(("private-word", index), label, Icon::Close)
+                            Button::icon_only(("private-word", index), label, IconName::Close)
                                 .size(REMOVE_BUTTON_SIZE)
                                 .on_click(move |_, _, cx| {
                                     change(cx, |settings| settings.private_words.remove(&removed));
@@ -196,7 +200,7 @@ impl Preferences {
                 this.child(
                     div()
                         .id("private-words")
-                        .role(gpui::Role::List)
+                        .role(gpui_kit::Role::List)
                         .aria_label(PRIVATE_WORDS_NAME)
                         .ml(LABEL_WIDTH)
                         .max_h(MAX_WORDS_HEIGHT)
@@ -210,7 +214,7 @@ impl Preferences {
             .children(
                 self.words_note
                     .clone()
-                    .map(|note| div().ml(LABEL_WIDTH).text_color(theme.critical).child(note)),
+                    .map(|note| div().ml(LABEL_WIDTH).text_color(theme.danger).child(note)),
             )
     }
 
@@ -296,11 +300,11 @@ impl Preferences {
         )
         .debug_selector(|| LOGIN_ITEM_NAME.to_owned());
         let note = match (&self.login_error, self.login_status) {
-            (Some(error), _) => Some((error.clone(), theme.critical)),
+            (Some(error), _) => Some((error.clone(), theme.danger)),
             // The text fits on one line of the window.
             (None, LoginItemStatus::Blocked) => Some((
                 "macOS blocks the start. Select On, and allow Shots in the System Settings.".into(),
-                theme.text_muted,
+                theme.muted_foreground,
             )),
             (None, LoginItemStatus::Off | LoginItemStatus::On) => None,
         };
@@ -326,13 +330,13 @@ impl Preferences {
             (false, Some(shortcut)) => shortcut.label(),
             (false, None) => "None".to_owned(),
         };
-        let field = control(kind.label(), gpui::Role::Button, kind.label(), theme)
+        let field = control(kind.label(), gpui_kit::Role::Button, kind.label(), theme)
             .w(px(140.))
             .py(px(3.))
             .rounded(px(6.))
             .text_center()
-            .bg(theme.control)
-            .when(is_recording, |this| this.border_color(theme.focus_ring))
+            .bg(theme.secondary)
+            .when(is_recording, |this| this.border_color(theme.ring))
             .tooltip(tooltip(
                 "Click and press the new keys. Delete removes the shortcut. Esc cancels.",
             ))
@@ -352,7 +356,7 @@ fn row(label: &'static str, theme: &Theme, control: impl IntoElement) -> Div {
             div()
                 .w(LABEL_WIDTH)
                 .flex_none()
-                .text_color(theme.text_muted)
+                .text_color(theme.muted_foreground)
                 .child(label),
         )
         .child(control)
@@ -397,7 +401,7 @@ impl Render for Preferences {
         let folder = settings.save_folder();
         let folder_name = folder.file_name().unwrap_or_default().to_string_lossy();
         let folder_button = Button::new("folder", folder_name.into_owned())
-            .icon(Icon::Folder)
+            .icon(IconName::Folder)
             .hint(folder.to_string_lossy().into_owned())
             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)));
         let version = match BUILD {
@@ -460,6 +464,6 @@ impl Render for Preferences {
             .pb_4()
             .children(groups)
             .child(div().flex_1())
-            .child(div().text_color(theme.text_muted).child(version))
+            .child(div().text_color(theme.muted_foreground).child(version))
     }
 }

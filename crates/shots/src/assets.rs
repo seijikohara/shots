@@ -2,7 +2,10 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, SharedString};
+use gpui_kit::{
+    AssetSource, SharedString,
+    assets::{Assets as ComponentAssets, IconNamed},
+};
 use shots_document::Tool;
 
 /// Defines the icons and the files that contain them.
@@ -10,16 +13,18 @@ macro_rules! icons {
     ($($name:ident => $file:literal),+ $(,)?) => {
         /// An icon of the user interface.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Icon {
+        pub enum IconName {
             $($name),+
         }
 
-        impl Icon {
+        impl IconName {
             const FILES: &[(&str, &[u8])] = &[
                 $(($file, include_bytes!(concat!("../assets/", $file)))),+
             ];
+        }
 
-            pub fn path(self) -> SharedString {
+        impl IconNamed for IconName {
+            fn path(self) -> SharedString {
                 match self {
                     $(Self::$name => $file.into()),+
                 }
@@ -65,7 +70,7 @@ icons! {
     Undo => "icons/undo.svg",
 }
 
-impl Icon {
+impl IconName {
     /// Returns the icon of a tool.
     pub const fn of_tool(tool: Tool) -> Self {
         match tool {
@@ -87,23 +92,50 @@ impl Icon {
     }
 }
 
-/// Supplies the embedded files to GPUI.
+/// The icons of the app and of the components.
 #[derive(Clone, Copy, Debug)]
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(Icon::FILES
-            .iter()
-            .find(|(file, _)| *file == path)
-            .map(|&(_, content)| Cow::Borrowed(content)))
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        match IconName::FILES.iter().find(|(file, _)| *file == path) {
+            Some(&(_, content)) => Ok(Some(Cow::Borrowed(content))),
+            None => ComponentAssets.load(path),
+        }
     }
 
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(Icon::FILES
-            .iter()
-            .filter(|(file, _)| file.starts_with(path))
-            .map(|&(file, _)| file.into())
-            .collect())
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let own = IconName::FILES.iter().map(|&(file, _)| file);
+        let mut files: Vec<SharedString> = own
+            .filter(|file| file.starts_with(path))
+            .map(SharedString::from)
+            .collect();
+        for file in ComponentAssets.list(path)? {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_executable_contains_the_icons_of_the_app_and_of_the_components() {
+        let component_icon = gpui_kit::assets::IconName::ChevronRight.path();
+        assert!(
+            IconName::FILES
+                .iter()
+                .all(|(file, _)| component_icon != *file)
+        );
+        for file in Assets.list("icons/").unwrap() {
+            let content = Assets.load(&file).unwrap();
+            let content = String::from_utf8(content.unwrap().into_owned()).unwrap();
+            assert!(content.contains("<svg"), "{file}");
+        }
+        assert!(Assets.load(&component_icon).unwrap().is_some());
     }
 }

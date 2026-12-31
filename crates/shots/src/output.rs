@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{App, AppContext as _, ClipboardItem, Image, ImageFormat, Task};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Image, ImageFormat, Task};
 use jiff::ZonedDateTime;
 use shots_document::{Bitmap, Composer, Contents, Item, Pixels as _, State, read_file, write_file};
 use shots_macos::{CoreTextShaper, Encoding, decode, encode, encode_pdf, render};

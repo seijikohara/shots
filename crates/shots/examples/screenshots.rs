@@ -13,10 +13,10 @@
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result};
-use gpui::{
+use gpui_kit::{
     Action, AnyWindowHandle, AppContext as _, HeadlessAppContext, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, Size,
-    Window, point, px, size,
+    Window, WindowAppearance, point, px, size,
 };
 use image::{
     DynamicImage,
@@ -28,7 +28,7 @@ use shots::{
     fixtures,
     scroll::Status,
     settings::Settings,
-    theme::Theme,
+    theme,
     ui::{
         editor::Editor,
         overlay::{Overlay, Purpose},
@@ -37,6 +37,7 @@ use shots::{
         scroll_panel::{self, ScrollPanel},
         toast::{self, Toast},
     },
+    windows,
 };
 use shots_document::{PrivateWords, State, Tool, Unclear};
 
@@ -82,28 +83,28 @@ fn main() -> Result<()> {
     };
     output.editor(
         "editor-dark",
-        Theme::dark,
+        WindowAppearance::Dark,
         EDITOR_SIZE,
         fixtures::annotations(),
         [action(SelectTool(Tool::Arrow))],
     )?;
     output.editor(
         "editor-light",
-        Theme::light,
+        WindowAppearance::Light,
         EDITOR_SIZE,
         fixtures::annotations(),
         [action(SelectTool(Tool::Arrow))],
     )?;
     output.editor(
         "backdrop-light",
-        Theme::light,
+        WindowAppearance::Light,
         EDITOR_SIZE,
         with_backdrop(),
         [action(SelectTool(Tool::Backdrop))],
     )?;
     output.overlay(
         "area-dark",
-        Theme::dark,
+        WindowAppearance::Dark,
         [
             Step::Press(point(px(484.), px(210.))),
             // The corner of the last bar is visible in the loupe.
@@ -113,14 +114,14 @@ fn main() -> Result<()> {
     if is_complete {
         output.editor(
             "selection-dark",
-            Theme::dark,
+            WindowAppearance::Dark,
             EDITOR_SIZE,
             fixtures::annotations(),
             [action(SelectTool(Tool::Select)), action(actions::SelectAll)],
         )?;
         output.editor(
             "crop-dark",
-            Theme::dark,
+            WindowAppearance::Dark,
             SMALL_EDITOR_SIZE,
             fixtures::annotations(),
             [
@@ -136,9 +137,9 @@ fn main() -> Result<()> {
             ("rectangle-light", Tool::Rectangle),
         ] {
             let theme = if name.ends_with("light") {
-                Theme::light
+                WindowAppearance::Light
             } else {
-                Theme::dark
+                WindowAppearance::Dark
             };
             let steps = [action(SelectTool(tool))];
             output.editor(
@@ -152,29 +153,29 @@ fn main() -> Result<()> {
         let steps = std::iter::once(action(SelectTool(Tool::Text))).chain(click(640., 700.));
         output.editor(
             "text-dark",
-            Theme::dark,
+            WindowAppearance::Dark,
             EDITOR_SIZE,
             fixtures::annotations(),
             steps,
         )?;
         let steps = [Step::Move(point(px(600.), px(500.)), None)];
-        output.overlay("window-dark", Theme::dark, steps)?;
+        output.overlay("window-dark", WindowAppearance::Dark, steps)?;
         let steps = [Step::Move(point(px(1_270.), px(60.)), None)];
-        output.overlay("edge-light", Theme::light, steps)?;
+        output.overlay("edge-light", WindowAppearance::Light, steps)?;
         for (name, theme) in [
-            ("settings-dark", Theme::dark as fn() -> Theme),
-            ("settings-light", Theme::light),
+            ("settings-dark", WindowAppearance::Dark),
+            ("settings-light", WindowAppearance::Light),
         ] {
             output.window(name, theme, size(px(520.), px(694.)), [], |window, cx| {
                 let words = PrivateWords::from_lines("Project Falcon\nACME");
                 cx.global_mut::<Settings>().private_words = words;
-                Preferences::new(window, cx)
+                windows::root(window, cx, Preferences::new)
             })?;
         }
         let pointer = [Step::Move(point(px(600.), px(400.)), None)];
         output.window(
             "scroll-dark",
-            Theme::dark,
+            WindowAppearance::Dark,
             DISPLAY_SIZE,
             pointer,
             |window, cx| Overlay::on_single_screen(fixtures::screen(), Purpose::Scroll, window, cx),
@@ -188,9 +189,13 @@ fn main() -> Result<()> {
                 height: 12_345,
                 unclear,
             };
-            output.window(name, Theme::light, scroll_panel::SIZE, [], |_, _| {
-                ScrollPanel::new(status)
-            })?;
+            output.window(
+                name,
+                WindowAppearance::Light,
+                scroll_panel::SIZE,
+                [],
+                |_, _| ScrollPanel::new(status),
+            )?;
         }
         let message = "Saved Shots 2026-12-31 at 10.00.00.png. Click to show it in the Finder. \
             The image ends at the last clear position: the content moved too far. \
@@ -198,7 +203,7 @@ fn main() -> Result<()> {
             Scroll slowly or select a larger area";
         output.window(
             "message-light",
-            Theme::light,
+            WindowAppearance::Light,
             toast::ERROR_SIZE,
             [],
             |_, _| Toast::new(message.into(), None),
@@ -207,10 +212,10 @@ fn main() -> Result<()> {
         let permission = size(px(460.), px(330.));
         let result = output.window(
             "permission-light",
-            Theme::light,
+            WindowAppearance::Light,
             permission,
             [],
-            Permission::new,
+            |window, cx| windows::root(window, cx, Permission::new),
         );
         if let Err(error) = result {
             println!("{error:#}");
@@ -223,23 +228,25 @@ impl Output<'_> {
     fn editor(
         &self,
         name: &str,
-        theme: fn() -> Theme,
+        appearance: WindowAppearance,
         size: Size<Pixels>,
         state: State,
         steps: impl IntoIterator<Item = Step>,
     ) -> Result<()> {
-        self.window(name, theme, size, steps, |window, cx| {
-            Editor::new(fixtures::screenshot(), state, None, window, cx)
+        self.window(name, appearance, size, steps, |window, cx| {
+            windows::root(window, cx, |window, cx| {
+                Editor::new(fixtures::screenshot(), state, None, window, cx)
+            })
         })
     }
 
     fn overlay(
         &self,
         name: &str,
-        theme: fn() -> Theme,
+        appearance: WindowAppearance,
         steps: impl IntoIterator<Item = Step>,
     ) -> Result<()> {
-        self.window(name, theme, DISPLAY_SIZE, steps, |window, cx| {
+        self.window(name, appearance, DISPLAY_SIZE, steps, |window, cx| {
             Overlay::on_single_screen(fixtures::screen(), Purpose::Image, window, cx)
         })
     }
@@ -248,16 +255,16 @@ impl Output<'_> {
     fn window<V: Render + 'static>(
         &self,
         name: &str,
-        theme: fn() -> Theme,
+        appearance: WindowAppearance,
         size: Size<Pixels>,
         steps: impl IntoIterator<Item = Step>,
-        build: impl FnOnce(&mut Window, &mut gpui::Context<V>) -> V,
+        build: impl FnOnce(&mut Window, &mut gpui_kit::Context<V>) -> V,
     ) -> Result<()> {
-        let mut cx = app(theme);
+        let mut cx = app(appearance);
         let window = cx.open_window(size, |window, cx| cx.new(|cx| build(window, cx)))?;
         cx.run_until_parked();
         // GPUI announces the appearance of a new window, which replaces the theme.
-        cx.update(|cx| cx.set_global(theme()));
+        cx.update(|cx| theme::apply(appearance, cx));
         for step in steps {
             cx.update_window(window.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
@@ -287,20 +294,22 @@ impl Output<'_> {
 }
 
 /// Creates an app without a display.
-fn app(theme: fn() -> Theme) -> HeadlessAppContext {
-    let text_system = gpui_platform::current_platform(true).text_system();
+fn app(appearance: WindowAppearance) -> HeadlessAppContext {
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
-        gpui_platform::current_headless_renderer()
+        gpui_kit::platform::current_headless_renderer()
     });
     cx.update(|cx| {
-        cx.set_global(theme());
+        gpui_kit::init(cx);
+        theme::init(cx);
+        theme::apply(appearance, cx);
         cx.set_global(Settings::with_default_shortcuts());
         actions::init(cx);
     });
     cx
 }
 
-fn perform(step: Step, window: &mut Window, cx: &mut gpui::App) {
+fn perform(step: Step, window: &mut Window, cx: &mut gpui_kit::App) {
     let modifiers = Modifiers::default();
     let event = match step {
         Step::Action(action) => {
