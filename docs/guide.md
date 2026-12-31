@@ -278,7 +278,7 @@ A pinned image has no window frame:
 | --- | --- |
 | Move the image | Drag the image. |
 | Change the size | Scroll. |
-| Close the image | Double-click the image. |
+| Close the image | Double-click the image, press <kbd>Esc</kbd>, or click the cross in the upper right corner. |
 
 ### Share an editable document
 
@@ -304,25 +304,25 @@ The copy does not replace the open document, and the open document keeps the ori
 ## Change the settings
 
 To open the settings, select **Settings…** in the menu of Shots, or press <kbd>⌘,</kbd> in a window.
-If the display is too small for all settings, scroll in the window.
+The list on the left side shows the pages of the settings.
 
 Bold values are the defaults:
 
-| Setting | Values | Effect |
-| --- | --- | --- |
-| Shortcuts | One for each command | The keys start the command in every app. |
-| After a capture | **Open the editor**, Copy, Save | Shots opens, copies, or saves each screenshot after the capture. |
-| Delay of a timed capture | 3 s, **5 s**, 10 s | The time before the selection starts |
-| Sound | **On**, Off | A sound confirms each capture. |
-| Save to | **Desktop** | The folder for saved images |
-| File format | **PNG**, JPEG, HEIC, PDF | The format of saved and dragged images |
-| Resolution | **All pixels**, 1x | With **1x**, an image from a Retina display has half the width and half the height. |
-| Private words | **No words** | [**Find private text**](#find-private-text) also covers the words in the list. |
-| Start at login | On, **Off** | macOS starts Shots when you log in. |
+| Page | Setting | Values | Effect |
+| --- | --- | --- | --- |
+| General | Start at login | On, **Off** | macOS starts Shots when you log in. |
+| Capture | After a capture | **Open the editor**, Copy, Save | Shots opens, copies, or saves each screenshot after the capture. |
+| Capture | Delay of a timed capture | 3 s, **5 s**, 10 s | The time before the selection starts |
+| Capture | Sound | **On**, Off | A sound confirms each capture. |
+| Shortcuts | One for each command | [The keys](#take-a-screenshot) | The keys start the command in every app. |
+| Files | Save to | **Desktop** | The folder for saved images |
+| Files | File format | **PNG**, JPEG, HEIC, PDF | The format of saved and dragged images |
+| Files | Resolution | **All pixels**, 1x | With **1x**, an image from a Retina display has half the width and half the height. |
+| Private text | Private words | **No words** | [**Find private text**](#find-private-text) also covers the words in the list. |
 
 ### Change a shortcut
 
-1. Click the shortcut.
+1. Select the page **Shortcuts**, and click the shortcut.
 2. Press the keys. The keys must contain <kbd>⌘</kbd>, <kbd>⌃</kbd>, or <kbd>⌥</kbd>, except for a function key.
 
 - **Remove:** To remove the shortcut, press <kbd>⌫</kbd> instead of the keys.
@@ -331,7 +331,12 @@ Bold values are the defaults:
 
 ### Private words
 
-To add a word, write the word in the field and press <kbd>↩</kbd>. To remove a word, click the cross next to the word.
+The page **Private text** contains the list of your words.
+
+- **Add:** Write the word in the field, and press <kbd>↩</kbd> or click **Add**.
+- **Remove:** Click the cross next to the word.
+
+The search compares the words with the text in the image:
 
 - **Match:** Shots ignores the difference between `ACME`, `acme`, and `ＡＣＭＥ`.
 - **Missing spaces:** The private word `Blue Heron` also covers `BlueHeron`.
@@ -342,8 +347,8 @@ To add a word, write the word in the field and press <kbd>↩</kbd>. To remove a
 
 ### Start at login
 
-- **List of macOS:** While **Start at login** is on, the System Settings list Shots in the login items. If you remove Shots from the list, the setting changes to **Off**.
-- **Blocked start:** If macOS blocks the start, the settings show a message. Select **On**, and allow Shots in the System Settings.
+- **List of macOS:** While **Start at login** is on, the System Settings list Shots in the login items. If you remove Shots from the list, the switch turns off.
+- **Blocked start:** If macOS blocks the start, the settings show a message. Turn on the switch, and allow Shots in the System Settings.
 
 > [!IMPORTANT]
 > macOS asks for another [approval](../README.md#approve-the-app) after each update.
@@ -401,3 +406,17 @@ The editor also has the following shortcuts:
 | <kbd>⌘,</kbd> | Show the settings. |
 | <kbd>⌘W</kbd> | Close the window. |
 | <kbd>Esc</kbd> | End the current action. Without an action, remove the selection, and then return to the **Select** tool. |
+
+### Use the controls with the keyboard
+
+The controls of the editor and of the settings also work without the pointer:
+
+| Keys | Action |
+| --- | --- |
+| <kbd>Tab</kbd> <kbd>⇧Tab</kbd> | Go to the next or the previous control. A group of options is one control. |
+| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Go to another option in the same group. |
+| <kbd>Space</kbd> <kbd>Return</kbd> | Use the control. |
+
+- **Selection with an arrow key:** The colors, the backdrops, and the options in the settings change with the arrow key. For the other groups, press <kbd>Space</kbd> after the arrow key.
+- **Focus on a control:** While a control has the focus, <kbd>Return</kbd> uses the control and does not confirm a crop.
+- **Return to the image:** Click an annotation, and the arrow keys move the annotation again.

@@ -3,7 +3,7 @@
 The document is for Rust developers who want to change Shots.
 
 - **Language:** Shots is a native macOS app, written in Rust.
-- **User interface:** [GPUI](https://gpui.rs) draws the windows on the GPU.
+- **User interface:** [GPUI](https://gpui.rs) draws the windows on the GPU, and [GPUI Kit](https://github.com/longbridge/gpui-kit) supplies the components.
 - **Exported images:** Core Graphics draws the copied and saved images.
 - **Functions of macOS:** ScreenCaptureKit takes the pictures of the screen, and Vision recognizes the text.
 - **Data:** The app keeps the settings in the user defaults of macOS.
@@ -97,10 +97,16 @@ flowchart TD
 | `crates/shots/src/output.rs` | Files and the clipboard |
 | `crates/shots/src/settings.rs` | The settings in the user defaults |
 | `crates/shots/src/ui` | The windows: selection, editor, scroll panel, pinned image, settings, permission, and messages |
+| `crates/shots/src/ui/components.rs` | The shared parts without an equivalent in GPUI Kit |
+| `crates/shots/src/theme.rs` | The text sizes, and the change between the light and the dark colors |
+| `crates/shots/assets/theme.json` | The colors of the components |
+| `crates/shots/src/assets.rs` | The icons of the app |
+| `crates/shots/src/windows.rs` | The creation of the windows and the root view of GPUI Kit |
 | `crates/shots/src/fixtures.rs` | Synthetic screenshots for the tests and the images of the documentation |
 | `resources/Info.plist` | The properties of the app bundle |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/third-party-licenses` | Prints the licenses of all dependencies |
+| `script/Apache-2.0.txt` | The license text for a dependency without a license file |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
 | `.github/workflows/build.yml` | Tests a commit, and builds the app bundle for `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
@@ -108,6 +114,7 @@ flowchart TD
 
 ### Rules for a change
 
+- **Components of GPUI Kit:** Use a component of the library if the library has one for the role. For a component of the app, describe the reason in a comment.
 - **One drawing for two renderers:** Add a new shape to the drawing instructions, not to a renderer. A test compares the pixels of the window and of the exported image.
 - **No original pixels in an export:** An exported image must not contain the pixels below a redaction. Tests protect the rule.
 - **No hidden content in a clean copy:** A copy without the hidden content must not contain original pixels below a redaction or outside the crop. Tests protect the rule.
