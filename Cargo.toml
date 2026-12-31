@@ -23,7 +23,9 @@ block2 = "0.6"
 env_logger = "0.11"
 futures-channel = "0.3"
 futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 global-hotkey = "0.11"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false }
 jiff = "1"
 libc = "0.2"
@@ -60,6 +62,14 @@ ptr_cast_constness = "warn"
 ref_as_ptr = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
+
+# The debug information of the dependencies uses several gigabytes. Line tables are
+# sufficient for a backtrace.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 codegen-units = 1

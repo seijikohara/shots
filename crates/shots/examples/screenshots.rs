@@ -26,6 +26,7 @@ use shots::{
     actions::{self, SelectTool},
     assets::Assets,
     fixtures,
+    scroll::Status,
     settings::Settings,
     theme::Theme,
     ui::{
@@ -33,9 +34,11 @@ use shots::{
         overlay::{Overlay, Purpose},
         permission::Permission,
         preferences::Preferences,
+        scroll_panel::{self, ScrollPanel},
+        toast::{self, Toast},
     },
 };
-use shots_document::{State, Tool};
+use shots_document::{PrivateWords, State, Tool, Unclear};
 
 const EDITOR_SIZE: Size<Pixels> = size(px(1_180.), px(800.));
 const SMALL_EDITOR_SIZE: Size<Pixels> = size(px(840.), px(560.));
@@ -162,8 +165,44 @@ fn main() -> Result<()> {
             ("settings-dark", Theme::dark as fn() -> Theme),
             ("settings-light", Theme::light),
         ] {
-            output.window(name, theme, size(px(520.), px(560.)), [], Preferences::new)?;
+            output.window(name, theme, size(px(520.), px(694.)), [], |window, cx| {
+                let words = PrivateWords::from_lines("Project Falcon\nACME");
+                cx.global_mut::<Settings>().private_words = words;
+                Preferences::new(window, cx)
+            })?;
         }
+        let pointer = [Step::Move(point(px(600.), px(400.)), None)];
+        output.window(
+            "scroll-dark",
+            Theme::dark,
+            DISPLAY_SIZE,
+            pointer,
+            |window, cx| Overlay::on_single_screen(fixtures::screen(), Purpose::Scroll, window, cx),
+        )?;
+        for (name, unclear) in [
+            ("scroll-panel-light", None),
+            ("scroll-panel-lost-light", Some(Unclear::NoOverlap)),
+            ("scroll-panel-repetition-light", Some(Unclear::Repetition)),
+        ] {
+            let status = Status {
+                height: 12_345,
+                unclear,
+            };
+            output.window(name, Theme::light, scroll_panel::SIZE, [], |_, _| {
+                ScrollPanel::new(status)
+            })?;
+        }
+        let message = "Saved Shots 2026-12-31 at 10.00.00.png. Click to show it in the Finder. \
+            The image ends at the last clear position: the content moved too far. \
+            Scroll more slowly. Rows can be missing, because many rows look the same. \
+            Scroll slowly or select a larger area";
+        output.window(
+            "message-light",
+            Theme::light,
+            toast::ERROR_SIZE,
+            [],
+            |_, _| Toast::new(message.into(), None),
+        )?;
         // The window closes immediately if the terminal can record the screen.
         let permission = size(px(460.), px(330.));
         let result = output.window(

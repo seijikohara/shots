@@ -1,17 +1,19 @@
 //! Opens the windows of the app.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
-    ActivationPolicy, App, AppContext as _, Bounds, Context, DisplayId, Global, Pixels, Render,
-    Size, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    ActivationPolicy, App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, Global, Pixels,
+    PlatformDisplay, Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use shots_document::State;
-use shots_macos::{allow_quit, free_closed_windows, pointer_display};
+use shots_macos::{allow_quit, free_closed_windows, pointer_display, title_bar_height};
 
 use crate::{
+    capture,
     picture::Picture,
-    ui::{editor::Editor, permission::Permission, preferences::Preferences},
+    ui::{editor::Editor, permission::Permission, preferences::Preferences, toast},
 };
 
 /// The smallest editor that shows all controls.
@@ -42,17 +44,36 @@ pub fn display(id: u32, cx: &App) -> Option<DisplayId> {
         .find(|display| u64::from(*display) == u64::from(id))
 }
 
-/// Returns the size of a display, or of the main display.
-pub fn display_size(id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+/// Returns a display, or the main display.
+fn find_display(id: Option<DisplayId>, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
     cx.displays()
         .into_iter()
         .find(|display| Some(display.id()) == id)
         .or_else(|| cx.primary_display())
-        .map_or(MIN_EDITOR_SIZE, |display| display.bounds().size)
+}
+
+/// Returns the size of a display, or of the main display.
+pub fn display_size(id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+    find_display(id, cx).map_or(MIN_EDITOR_SIZE, |display| display.bounds().size)
 }
 
 /// Opens an editor for a screenshot on the display with the pointer.
 pub fn open_editor(picture: Picture, state: State, file: Option<PathBuf>, cx: &mut App) {
+    open_prepared_editor(picture, state, file, |_| {}, cx);
+}
+
+/// Opens an editor that asks before the picture is lost.
+pub fn open_unsaved_editor(picture: Picture, cx: &mut App) {
+    open_prepared_editor(picture, State::default(), None, Editor::mark_unsaved, cx);
+}
+
+fn open_prepared_editor(
+    picture: Picture,
+    state: State,
+    file: Option<PathBuf>,
+    prepare: fn(&mut Editor),
+    cx: &mut App,
+) {
     let display_id = display_with_pointer(cx);
     let available = display_size(display_id, cx);
     let content = editor_size(Editor::natural_size(&picture, &state), available);
@@ -78,8 +99,10 @@ pub fn open_editor(picture: Picture, state: State, file: Option<PathBuf>, cx: &m
         app_owns_titlebar_drag: true,
         ..WindowOptions::default()
     };
-    open(options, cx, |window, cx| {
-        Editor::new(picture, state, file, window, cx)
+    open(options, cx, move |window, cx| {
+        let mut editor = Editor::new(picture, state, file, window, cx);
+        prepare(&mut editor);
+        editor
     });
 }
 
@@ -105,7 +128,30 @@ fn editor_size(image: Size<Pixels>, display: Size<Pixels>) -> Size<Pixels> {
     )
 }
 
+/// Returns the position of a window with a title bar, and the size of its
+/// content. `work_area` is the part of the display without the menu bar and
+/// without the Dock.
+///
+/// The content becomes lower if the work area is too small.
+fn single_window_bounds(
+    content: Size<Pixels>,
+    display: Size<Pixels>,
+    work_area: Bounds<Pixels>,
+    title_bar: Pixels,
+) -> Bounds<Pixels> {
+    let height = content.height.min(work_area.size.height - title_bar);
+    let lowest_top = work_area.bottom() - height - title_bar;
+    let origin = point(
+        (display.width - content.width) / 2.,
+        ((display.height - content.height) / 3.)
+            .min(lowest_top)
+            .max(work_area.top()),
+    );
+    Bounds::new(origin, size(content.width, height))
+}
+
 /// Opens a window of a fixed size, or shows the existing window of this type.
+/// The window is lower on a small display, so its content must scroll.
 pub fn show_single<V: Render + 'static>(
     title: &'static str,
     content: Size<Pixels>,
@@ -125,13 +171,16 @@ pub fn show_single<V: Render + 'static>(
         return;
     }
     let display_id = display_with_pointer(cx);
-    let available = display_size(display_id, cx);
-    let origin = point(
-        (available.width - content.width) / 2.,
-        (available.height - content.height) / 3.,
+    let display = display_size(display_id, cx);
+    let work_area = find_display(display_id, cx).map_or_else(
+        || Bounds::new(point(px(0.), px(0.)), display),
+        |display| display.visible_bounds(),
     );
+    // A test has no main thread and no title bar.
+    let title_bar = px(title_bar_height().unwrap_or_default());
+    let bounds = single_window_bounds(content, display, work_area, title_bar);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, content))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         is_resizable: false,
         titlebar: Some(TitlebarOptions {
@@ -166,7 +215,7 @@ fn open<V: Render + 'static>(
             match result {
                 Ok(_) => cx.activate(true),
                 Err(error) => {
-                    log::error!("Cannot open a window: {error}");
+                    toast::show_error(&format!("Cannot open a window: {error}"), cx);
                     update_activation_policy(cx);
                 }
             }
@@ -223,31 +272,59 @@ pub fn restart(cx: &mut App) {
     leave(cx, App::restart);
 }
 
+/// Whether a command to leave the app waits for an output or an answer.
+#[derive(Default)]
+struct Leaving(bool);
+
+impl Global for Leaving {}
+
 /// Asks in each editor with unsaved annotations, and calls `end` afterwards.
-/// All windows stay open if the user cancels.
+/// All windows stay open if the user cancels. A second command during the wait
+/// has no effect, because the first command continues.
 fn leave(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
-    let editors: Vec<WindowHandle<Editor>> = cx
-        .windows()
-        .iter()
-        .filter_map(|window| window.downcast::<Editor>())
-        .collect();
+    if std::mem::replace(&mut cx.default_global::<Leaving>().0, true) {
+        return;
+    }
     cx.spawn(async move |cx| {
-        for editor in editors {
-            // The user can close the window during the question of another one.
-            let answer =
-                editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
-            if let Ok(answer) = answer
-                && !answer.await
-            {
-                return;
-            }
-        }
+        let can_leave = can_leave(cx).await;
         cx.update(|cx| {
-            allow_quit();
-            end(cx);
+            cx.default_global::<Leaving>().0 = false;
+            if can_leave {
+                allow_quit();
+                end(cx);
+            }
         });
     })
     .detach();
+}
+
+/// Waits for the automatic outputs, and asks in each editor with unsaved
+/// annotations. Returns whether the app can end without a loss.
+async fn can_leave(cx: &mut AsyncApp) -> bool {
+    // Another output can start during the wait.
+    while let Some(output) = cx.update(capture::running_output) {
+        // A message explains a failure, and an editor can open with the picture. The
+        // next command asks in the editor.
+        if !output.await.unwrap_or(true) {
+            return false;
+        }
+    }
+    let editors: Vec<WindowHandle<Editor>> = cx.update(|cx| {
+        cx.windows()
+            .iter()
+            .filter_map(|window| window.downcast::<Editor>())
+            .collect()
+    });
+    for editor in editors {
+        // The user can close the window during the question of another one.
+        let answer = editor.update(cx, |editor, window, cx| editor.ask_before_close(window, cx));
+        if let Ok(answer) = answer
+            && !answer.await
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Closes a window. The window can already be closed.
@@ -257,10 +334,13 @@ pub fn close<V: 'static>(window: WindowHandle<V>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use futures_channel::oneshot;
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::{actions, fixtures, settings::Settings, theme::Theme};
+    use crate::{actions, fixtures, output::OutputError, settings::Settings, theme::Theme};
 
     #[gpui::test]
     fn a_window_counts_while_it_opens(cx: &mut TestAppContext) {
@@ -286,6 +366,98 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| assert!(!has_normal_window(cx)));
+    }
+
+    #[gpui::test]
+    fn the_app_stays_open_until_a_capture_has_its_output(cx: &mut TestAppContext) {
+        let has_left = Rc::new(Cell::new(false));
+        for result in [Ok(()), Err(OutputError::OpenDocument)] {
+            let is_complete = result.is_ok();
+            let (end, output) = oneshot::channel();
+            cx.update(|cx| {
+                let output = cx.background_spawn(async move { output.await.unwrap() });
+                capture::follow_output(output, cx, |_, _| {});
+                let has_left = has_left.clone();
+                leave(cx, move |_| has_left.set(true));
+            });
+            cx.run_until_parked();
+            assert!(!has_left.get());
+            assert!(end.send(result).is_ok());
+            cx.run_until_parked();
+            assert_eq!(has_left.replace(false), is_complete);
+            // The output ended, so the second command does not wait.
+            let second = has_left.clone();
+            cx.update(|cx| leave(cx, move |_| second.set(true)));
+            cx.run_until_parked();
+            assert!(has_left.replace(false));
+        }
+    }
+
+    /// Starts an automatic output that ends with the message of the sender.
+    fn start_output(cx: &mut TestAppContext) -> oneshot::Sender<Result<(), OutputError>> {
+        let (end, output) = oneshot::channel();
+        cx.update(|cx| {
+            let output = cx.background_spawn(async move { output.await.unwrap() });
+            capture::follow_output(output, cx, |_, _| {});
+        });
+        end
+    }
+
+    #[gpui::test]
+    fn a_second_command_also_waits_for_the_output(cx: &mut TestAppContext) {
+        let count = Rc::new(Cell::new(0));
+        let leave = |cx: &mut TestAppContext| {
+            let count = count.clone();
+            cx.update(|cx| leave(cx, move |_| count.set(count.get() + 1)));
+            cx.run_until_parked();
+        };
+        let output = start_output(cx);
+        leave(cx);
+        leave(cx);
+        assert_eq!(count.get(), 0);
+        assert!(output.send(Err(OutputError::OpenDocument)).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0, "a failure keeps the app open");
+
+        let output = start_output(cx);
+        leave(cx);
+        // Another output can start during the wait.
+        let later_output = start_output(cx);
+        leave(cx);
+        assert!(output.send(Ok(())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0);
+        assert!(later_output.send(Ok(())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(count.get(), 1);
+    }
+
+    #[test]
+    fn a_window_of_a_fixed_size_fits_the_work_area() {
+        let content = size(px(520.), px(694.));
+        let title_bar = px(28.);
+        // The menu bar is 25 points high, and the Dock is 80 points high.
+        let bounds = |width: f32, height: f32| {
+            let display = size(px(width), px(height));
+            let work_area = Bounds::new(
+                point(px(0.), px(25.)),
+                size(px(width), px(height - 25. - 80.)),
+            );
+            single_window_bounds(content, display, work_area, title_bar)
+        };
+        let position = |x: f32, y: f32| point(px(x), px(y));
+        // A large display changes nothing.
+        let large = bounds(1_920., 1_080.);
+        assert_eq!(large.size, content);
+        assert_eq!(large.origin.x, px(700.));
+        assert!((large.origin.y - px(386. / 3.)).abs() < px(0.01));
+        // The window moves up before it becomes lower.
+        let medium = bounds(1_280., 830.);
+        assert_eq!(medium, Bounds::new(position(380., 28.), content));
+        let small = bounds(1_024., 665.);
+        let height = px(665. - 25. - 80. - 28.);
+        assert_eq!(small.origin, position(252., 25.));
+        assert_eq!(small.size, size(px(520.), height));
     }
 
     #[test]

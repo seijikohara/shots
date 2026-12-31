@@ -19,7 +19,9 @@ mod system;
 mod text;
 mod window;
 
-pub use capture::{Capture, Display, Screen, WindowInfo, capture_screens, capture_window};
+pub use capture::{
+    AreaCapture, Capture, Display, Screen, WindowInfo, capture_screens, capture_window,
+};
 pub use codec::{Encoding, decode, encode, encode_pdf};
 pub use defaults::{read_text, write_text};
 pub use error::Error;
@@ -28,7 +30,7 @@ pub use login_item::{
     LoginItemStatus, add_login_item, login_item_status, open_login_item_settings, remove_login_item,
 };
 pub use memory::ImageAllocator;
-pub use quit::{allow_quit, protect_unsaved_windows};
+pub use quit::{allow_quit, protect_unsaved_windows, set_output_is_running};
 pub use recognition::{TextLine, find_private_areas, recognize_text};
 pub use render::render;
 pub use status_item::{MenuEntry, StatusItem};
@@ -37,4 +39,4 @@ pub use system::{
     pointer_position, request_screen_access, reveal_in_finder, show_earlier_instance,
 };
 pub use text::CoreTextShaper;
-pub use window::{NativeWindow, free_closed_windows, pointer_display};
+pub use window::{NativeWindow, free_closed_windows, pointer_display, title_bar_height};
