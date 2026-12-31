@@ -1141,6 +1141,135 @@ fn one_option_stays_selected(cx: &mut TestAppContext) {
     assert!(is_checked("Thick", cx));
 }
 
+/// Draws a thick blue arrow after a pink one, and selects both. The controls show
+/// the style of the first arrow.
+fn select_two_styles(cx: &mut VisualTestContext) {
+    drag(cx, at(100., 100.), at(300., 100.));
+    cx.simulate_keystrokes("escape");
+    click("Blue", cx);
+    click("Thick", cx);
+    drag(cx, at(100., 200.), at(300., 200.));
+    cx.simulate_keystrokes("v cmd-a");
+    assert!(is_checked("Pink", cx));
+    assert!(is_checked("Medium", cx));
+}
+
+/// Returns the color and the width of each annotation.
+fn styles(editor: &Entity<Editor>, cx: &VisualTestContext) -> Vec<(Color, f32)> {
+    let annotations = state(editor, cx).annotations;
+    let styles = annotations.iter().map(|annotation| annotation.style);
+    styles.map(|style| (style.color, style.width)).collect()
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_continues_the_text(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    for option in ["Pink", "Medium"] {
+        cx.simulate_keystrokes("t");
+        cx.simulate_click(at(300., 300.), Modifiers::default());
+        cx.simulate_input("ab");
+        assert!(is_checked(option, cx));
+        click(option, cx);
+        cx.simulate_input("cd");
+        let last = state(&editor, cx).annotations.last().cloned().unwrap();
+        let Shape::Text { text, .. } = &last.shape else {
+            panic!("{:?}", last.shape);
+        };
+        assert_eq!(text, "abcd", "{option}");
+        cx.simulate_keystrokes("escape backspace");
+        assert_eq!(state(&editor, cx), State::default());
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_changes_the_whole_selection(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    select_two_styles(cx);
+    let [first, second] = styles(&editor, cx)[..] else {
+        panic!("two arrows");
+    };
+    assert_ne!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+    click("Pink", cx);
+    assert_eq!(styles(&editor, cx), [first, (first.0, second.1)]);
+    click("Medium", cx);
+    assert_eq!(styles(&editor, cx), [first, first]);
+    assert!(is_checked("Pink", cx));
+    assert!(is_checked("Medium", cx));
+
+    // Each click is one step.
+    cx.simulate_keystrokes("cmd-z cmd-z");
+    assert_eq!(styles(&editor, cx), [first, second]);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_applies_the_selected_option(cx: &mut TestAppContext) {
+    for key in ["space", "enter"] {
+        let (editor, cx) = open(State::default(), cx);
+        select_two_styles(cx);
+        let first = styles(&editor, cx)[0];
+        for option in ["Pink", "Medium"] {
+            focus_control(option, cx);
+            press(key, cx);
+            assert!(is_focused(option, cx), "{option} {key}");
+            assert!(is_checked(option, cx), "{option} {key}");
+        }
+        assert_eq!(styles(&editor, cx), [first, first], "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_selected_option_returns_the_focus(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    for option in ["Pink", "Medium"] {
+        let before = state(&editor, cx);
+        click(option, cx);
+        press("right", cx);
+        let after = state(&editor, cx);
+        assert_ne!(after.annotations[0].shape, before.annotations[0].shape);
+        assert_eq!(after.annotations[0].style, before.annotations[0].style);
+    }
+
+    cx.simulate_keystrokes("escape b");
+    click("Sunrise", cx);
+    let before = state(&editor, cx).backdrop;
+    for option in ["Sunrise", "M"] {
+        click(option, cx);
+        press("right", cx);
+        assert!(!is_focused(option, cx), "{option}");
+        assert_eq!(state(&editor, cx).backdrop, before, "{option}");
+    }
+
+    for (tool, options) in [
+        ("s", &["Correct", "Wrong", "Attention"][..]),
+        ("x", &["Pixelate", "Blur", "Cover"]),
+    ] {
+        press(tool, cx);
+        let option = options.iter().find(|option| is_checked(option, cx));
+        let option = option.expect("one option is selected");
+        click(option, cx);
+        assert!(is_checked(option, cx), "{option}");
+        assert!(!is_focused(option, cx), "{option}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_next_annotation_has_the_color_of_the_last_click(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 100.));
+    cx.simulate_keystrokes("escape");
+    click("Blue", cx);
+    cx.simulate_keystrokes("v");
+    cx.simulate_click(at(200., 100.), Modifiers::default());
+    assert!(is_checked("Pink", cx));
+    click("Pink", cx);
+    cx.simulate_keystrokes("a");
+    drag(cx, at(100., 300.), at(300., 300.));
+    let colors: Vec<_> = styles(&editor, cx).iter().map(|style| style.0).collect();
+    assert_eq!(colors, [Color::PALETTE[0]; 2]);
+}
+
 #[gpui_kit::test]
 fn the_tools_show_the_current_tool(cx: &mut TestAppContext) {
     let (_, cx) = open(State::default(), cx);

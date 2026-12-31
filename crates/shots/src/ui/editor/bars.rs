@@ -1,7 +1,10 @@
 //! The controls around the image.
 
+use std::rc::Rc;
+
 use gpui_kit::{
-    AnyElement, Axis, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString, Window,
+    AnyElement, App, Axis, ClickEvent, Context, Div, Hsla, IntoElement, MouseButton, Role,
+    SharedString, Window,
     base::{Radio, RadioGroup},
     canvas,
     component::{
@@ -390,18 +393,21 @@ impl Editor {
     fn width_picker(&self, style: Style, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const NAMES: [&str; WIDTHS.len()] = ["Thin", "Medium", "Thick", "Very thick"];
         let scale = self.picture.scale();
-        let items = WIDTHS.into_iter().zip(NAMES).enumerate();
-        let items = items.map(|(index, (width, name))| {
-            // A handle can create a width between the options.
-            let is_selected = (style.width - width * scale).abs() < 0.01;
+        // A handle can create a width between the options.
+        let selected = WIDTHS
+            .iter()
+            .position(|width| (style.width - width * scale).abs() < 0.01);
+        let items = NAMES.into_iter().enumerate().map(|(index, name)| {
             let dot = div()
                 .size(px(3. + 3. * index as f32))
                 .rounded_full()
                 .bg(cx.theme().foreground);
-            option(name, is_selected, cx).tooltip(name).child(dot)
+            option(name, selected == Some(index), cx)
+                .tooltip(name)
+                .child(dot)
         });
         choice("widths", "Size", items)
-            .on_click(select_with(cx, |this, index, window, cx| {
+            .on_click(select_with(selected, cx, |this, index, window, cx| {
                 let width = WIDTHS[index] * this.picture.scale();
                 this.restyle(
                     window,
@@ -420,8 +426,9 @@ impl Editor {
                 .tooltip(name)
                 .child(stamp_preview(stamp))
         });
+        let selected = Stamp::ALL.iter().position(|stamp| *stamp == selected);
         choice("stamps", "Symbol", items)
-            .on_click(select_with(cx, |this, index, window, cx| {
+            .on_click(select_with(selected, cx, |this, index, window, cx| {
                 let stamp = Stamp::ALL[index];
                 this.restyle(
                     window,
@@ -446,10 +453,11 @@ impl Editor {
             };
             option(name, method == selected, cx).label(name)
         });
+        let selected = Method::ALL.iter().position(|method| *method == selected);
         choice("methods", "Method", items)
             .outline()
             .segmented()
-            .on_click(select_with(cx, |this, index, window, cx| {
+            .on_click(select_with(selected, cx, |this, index, window, cx| {
                 let method = Method::ALL[index];
                 this.restyle(
                     window,
@@ -533,16 +541,17 @@ impl Editor {
         let Some(backdrop) = current else {
             return elements;
         };
-        let paddings = PADDINGS.into_iter().zip(PADDING_NAMES);
-        let paddings = paddings.map(|(padding, name)| {
-            let is_selected = (padding * scale - backdrop.padding).abs() < 0.01;
-            option(name, is_selected, cx).label(name)
-        });
+        let selected = PADDINGS
+            .iter()
+            .position(|padding| (padding * scale - backdrop.padding).abs() < 0.01);
+        let paddings = PADDING_NAMES.into_iter().enumerate();
+        let paddings =
+            paddings.map(|(index, name)| option(name, selected == Some(index), cx).label(name));
         elements.push(
             choice("paddings", "Space", paddings)
                 .outline()
                 .segmented()
-                .on_click(select_with(cx, move |this, index, window, cx| {
+                .on_click(select_with(selected, cx, move |this, index, window, cx| {
                     let padding = PADDINGS[index] * scale;
                     let change = |old: Option<shots_document::Backdrop>| {
                         old.map(|old| shots_document::Backdrop { padding, ..old })
@@ -774,19 +783,29 @@ fn option(name: &'static str, is_selected: bool, cx: &Context<Editor>) -> Toggle
         .when(is_selected, |this| this.bg(selection))
 }
 
-/// Returns the handler for a [`choice`].
+/// Returns the handler for a [`choice`]. A click on any option applies its value,
+/// also if the option is already `selected`.
 fn select_with(
+    selected: Option<usize>,
     cx: &Context<Editor>,
     select: impl Fn(&mut Editor, usize, &mut Window, &mut Context<Editor>) + 'static,
-) -> impl Fn(&Vec<bool>, &mut Window, &mut gpui_kit::App) + 'static {
+) -> impl Fn(&Vec<bool>, &mut Window, &mut App) + 'static {
     let editor = cx.weak_entity();
     move |checks, window, cx| {
-        // A click on the selected option turns it off, but one option must stay
-        // selected.
-        let Some(index) = checks.iter().position(|is_checked| *is_checked) else {
+        // The group turns the selected option off, so no other option is on.
+        let changed = checks.iter().position(|is_checked| *is_checked);
+        let Some(index) = changed.or(selected) else {
             return;
         };
+        let focused = window.focused(cx);
         let _ = editor.update(cx, |editor, cx| select(editor, index, window, cx));
+        // The keyboard stays on the selected option.
+        if changed.is_none()
+            && window.last_input_was_keyboard()
+            && let Some(focused) = focused
+        {
+            focused.focus(window, cx);
+        }
     }
 }
 
@@ -828,6 +847,19 @@ fn swatch(
     let theme = cx.theme();
     let ring: Hsla = if is_selected { guide() } else { theme.border };
     let focus_ring = theme.ring;
+    let apply = Rc::new(
+        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let focused = window.focused(cx);
+            let _ = editor.update(cx, |editor, cx| select(editor, window, cx));
+            // The next arrow key must select the next color.
+            if event.is_keyboard()
+                && let Some(focused) = focused
+            {
+                focused.focus(window, cx);
+            }
+        },
+    );
+    let change = apply.clone();
     Radio::new(name)
         .accessibility_label(name)
         .checked(is_selected)
@@ -838,15 +870,11 @@ fn swatch(
         .when(is_selected, |this| this.border_2())
         .focus_visible(move |style| style.border_2().border_color(focus_ring))
         .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-        .on_change(move |_, event, window, cx| {
-            let focused = window.focused(cx);
-            let _ = editor.update(cx, |editor, cx| select(editor, window, cx));
-            // The next arrow key must select the next color.
-            if event.is_keyboard()
-                && let Some(focused) = focused
-            {
-                focused.focus(window, cx);
-            }
+        .on_change(move |_, event, window, cx| change(event, window, cx))
+        // The selected radio button reports no change, but a click still applies
+        // the color.
+        .when(is_selected, |this| {
+            this.on_click(move |event, window, cx| apply(event, window, cx))
         })
 }
 
