@@ -374,6 +374,15 @@ impl<'a> Difference<'a> {
         })
     }
 
+    /// Returns whether an edge is only in one of the pictures, which have
+    /// `distance` rows between them. The border of a mark is an example.
+    fn is_border(&self, row: usize, column: usize, distance: isize) -> bool {
+        let old_row = row.wrapping_add_signed(distance);
+        [self.new.step(row, column), self.old.step(old_row, column)]
+            .iter()
+            .any(|step| step.unsigned_abs() <= TOLERANCE.into())
+    }
+
     /// Returns whether an edge of the new picture was `distance` rows below in the
     /// old picture. In a translucent bar, the content below the bar changes the
     /// colors, so a change is not a mark.
@@ -447,6 +456,8 @@ impl<'a> Difference<'a> {
         let mut rows: Vec<Option<bool>> = vec![None; height];
         // The direction of the change by a mark in each row.
         let mut marks: Vec<Option<bool>> = vec![None; height];
+        // Whether each row contains the border of a mark.
+        let mut borders = vec![false; height];
         // The rows without the bars that hide a part of the common content.
         let mut visible = 0..height;
         let mut is_below_translucent_bar = false;
@@ -454,7 +465,10 @@ impl<'a> Difference<'a> {
             let is_equal = match self.compare(row, column, distance) {
                 Match::Equal => true,
                 // A mark does not make a part of a row lighter and a part darker.
-                Match::Marked { is_lighter } => *marks[row].get_or_insert(is_lighter) == is_lighter,
+                Match::Marked { is_lighter } => {
+                    borders[row] |= self.is_border(row, column, distance);
+                    *marks[row].get_or_insert(is_lighter) == is_lighter
+                }
                 Match::Different => false,
             };
             let old_row = row.wrapping_add_signed(distance);
@@ -488,8 +502,11 @@ impl<'a> Difference<'a> {
         // Other changes than the marks are differences. A small text in a bar that
         // stays can change with each picture.
         let mut all_marks = Marks::default();
-        for (is_equal, mark) in rows.iter_mut().zip(marks) {
-            if mark.is_some_and(|is_lighter| !all_marks.add(is_lighter)) {
+        let mut border_count = 0;
+        for ((is_equal, mark), is_border) in rows.iter_mut().zip(marks).zip(borders) {
+            let is_explained = mark.is_none_or(|is_lighter| all_marks.add(is_lighter));
+            border_count += usize::from(is_border && *is_equal == Some(true));
+            if !is_explained || is_border && border_count > MAX_MARK_BORDERS {
                 *is_equal = Some(false);
             }
         }
@@ -1977,6 +1994,48 @@ mod tests {
             assert_eq!(stitcher.add(picture(step)), Ok(Step::Moved), "{step}");
         }
         assert_eq!(stitcher.height(), 19 * 10 + TALL);
+    }
+
+    #[test]
+    fn a_pale_text_in_some_equal_rows_is_not_a_mark() {
+        const TALL: usize = 240;
+        const TEXT: [u8; 4] = [197, 195, 192, 255];
+        for seed in 0..60 {
+            let mut random = random(seed);
+            let mut page = Bitmap::filled(WIDTH, 100 * LINE, PAPER);
+            for line in 0..100 {
+                if random(0..3) == 0 {
+                    write(&mut page, 80, line * LINE + 2, 50, random(300..1_600));
+                }
+            }
+            // The equal texts at the start of the rows are not pale.
+            for pixel in page.bytes_mut().as_chunks_mut::<4>().0 {
+                if *pixel == INK {
+                    *pixel = TEXT;
+                }
+            }
+            for line in 0..100 {
+                write(&mut page, 8, line * LINE + 2, 40, 1);
+            }
+            let picture = |top: usize| part(&page, top, TALL);
+
+            let distance = random(5..75);
+            let mut stitcher = Stitcher::new(picture(0));
+            for step in 1..6 {
+                let result = stitcher.add(picture(step * distance));
+                assert_eq!(result, Ok(Step::Moved), "{seed} {distance} {step}");
+            }
+
+            // A movement by more than half of the height is not a smaller one.
+            let mut stitcher = Stitcher::new(picture(0));
+            for top in [20, 45] {
+                assert_eq!(stitcher.add(picture(top)), Ok(Step::Moved), "{seed} {top}");
+            }
+            let top = 45 + random(TALL / 2..3 * TALL / 2);
+            let result = stitcher.add(picture(top)).unwrap();
+            let is_correct = result != Step::Moved || stitcher.height() == top + TALL;
+            assert!(is_correct || stitcher.can_miss_rows(), "{seed} {top}");
+        }
     }
 
     #[test]
