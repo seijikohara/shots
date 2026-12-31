@@ -76,7 +76,8 @@ Shots loses the position in the following situations:
 | Between two pictures, the content moves by more than half of the visible height. | Scroll more slowly. |
 | The content repeats exactly, such as empty rows of a table. | Select a larger area that contains other content. |
 | The area contains almost no content, such as a gap that is higher than the area. | Select a larger area. |
-| An animation, a video, a floating button, or a highlight below the pointer changes the content. | Select an area without the changing part. |
+| A video, a large animation, or a floating button changes the content. | Select an area without the changing part. |
+| The item below the pointer gets a strong highlight. | Move the pointer to a part without a highlight. |
 | A translucent header or footer shows sharp content, or covers more than a quarter of the height. | Select an area without the header or the footer. |
 
 The visible height does not include a header or a footer that stays.
@@ -92,7 +93,7 @@ Shots can end a capture before you click **Done**. A message shows the reason:
 | macOS does not provide the next picture. | Shots keeps the image. | Start again. |
 | macOS does not list Shots, so Shots cannot exclude its own windows from the image. | Shots creates no image. | Start again. |
 
-If the settings select **Copy** or **Save** and the output fails, the image opens in the editor. A message shows the reason.
+If the settings select **Copy** or **Save** and the output fails, the image opens in the editor. A message shows the reason. The editor asks before the window closes, because no other copy of the image exists.
 
 #### Check the image of a long page
 
