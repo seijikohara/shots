@@ -222,6 +222,12 @@ impl Editor {
         }
     }
 
+    /// Remembers that no file contains the image. The window then asks before it
+    /// closes, even without an annotation.
+    pub fn mark_unsaved(&mut self) {
+        self.document.mark_unsaved();
+    }
+
     /// Returns the size of the image in points of the display.
     pub fn natural_size(picture: &Picture, state: &State) -> gpui::Size<Pixels> {
         let canvas = state.canvas(picture.size());
@@ -1179,10 +1185,21 @@ impl Editor {
         if let Ok(Some(last_save)) = last_save {
             let _ = last_save.await;
         }
-        let is_modified = editor.read_with(cx, |editor, _| editor.document.is_modified());
-        if !is_modified.unwrap_or(false) {
-            return true;
-        }
+        let state = editor.read_with(cx, |editor, _| {
+            let document = &editor.document;
+            (document.is_modified(), document.is_saved())
+        });
+        let (question, consequence) = match state {
+            Ok((true, true)) => (
+                "Save the changes to the screenshot?",
+                "The changes are lost if you discard them.",
+            ),
+            Ok((true, false)) => (
+                "Save the screenshot?",
+                "The screenshot is lost if you discard it.",
+            ),
+            _ => return true,
+        };
         let answer = cx.update(|window, cx| {
             window.activate_window();
             let answers = [
@@ -1192,8 +1209,8 @@ impl Editor {
             ];
             window.prompt(
                 PromptLevel::Warning,
-                "Save the changes to the screenshot?",
-                Some("The changes are lost if you discard them."),
+                question,
+                Some(consequence),
                 &answers,
                 cx,
             )

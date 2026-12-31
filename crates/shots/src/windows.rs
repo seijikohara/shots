@@ -11,8 +11,9 @@ use shots_document::State;
 use shots_macos::{allow_quit, free_closed_windows, pointer_display, title_bar_height};
 
 use crate::{
+    capture,
     picture::Picture,
-    ui::{editor::Editor, permission::Permission, preferences::Preferences},
+    ui::{editor::Editor, permission::Permission, preferences::Preferences, toast},
 };
 
 /// The smallest editor that shows all controls.
@@ -58,6 +59,21 @@ pub fn display_size(id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
 
 /// Opens an editor for a screenshot on the display with the pointer.
 pub fn open_editor(picture: Picture, state: State, file: Option<PathBuf>, cx: &mut App) {
+    open_prepared_editor(picture, state, file, |_| {}, cx);
+}
+
+/// Opens an editor that asks before the picture is lost.
+pub fn open_unsaved_editor(picture: Picture, cx: &mut App) {
+    open_prepared_editor(picture, State::default(), None, Editor::mark_unsaved, cx);
+}
+
+fn open_prepared_editor(
+    picture: Picture,
+    state: State,
+    file: Option<PathBuf>,
+    prepare: fn(&mut Editor),
+    cx: &mut App,
+) {
     let display_id = display_with_pointer(cx);
     let available = display_size(display_id, cx);
     let content = editor_size(Editor::natural_size(&picture, &state), available);
@@ -83,8 +99,10 @@ pub fn open_editor(picture: Picture, state: State, file: Option<PathBuf>, cx: &m
         app_owns_titlebar_drag: true,
         ..WindowOptions::default()
     };
-    open(options, cx, |window, cx| {
-        Editor::new(picture, state, file, window, cx)
+    open(options, cx, move |window, cx| {
+        let mut editor = Editor::new(picture, state, file, window, cx);
+        prepare(&mut editor);
+        editor
     });
 }
 
@@ -197,7 +215,7 @@ fn open<V: Render + 'static>(
             match result {
                 Ok(_) => cx.activate(true),
                 Err(error) => {
-                    log::error!("Cannot open a window: {error}");
+                    toast::show_error(&format!("Cannot open a window: {error}"), cx);
                     update_activation_policy(cx);
                 }
             }
@@ -257,12 +275,21 @@ pub fn restart(cx: &mut App) {
 /// Asks in each editor with unsaved annotations, and calls `end` afterwards.
 /// All windows stay open if the user cancels.
 fn leave(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
-    let editors: Vec<WindowHandle<Editor>> = cx
-        .windows()
-        .iter()
-        .filter_map(|window| window.downcast::<Editor>())
-        .collect();
+    let output = capture::running_output(cx);
     cx.spawn(async move |cx| {
+        // A message explains a failure, and an editor can open with the picture. The
+        // next command asks in the editor.
+        if let Some(output) = output
+            && !output.await.unwrap_or(true)
+        {
+            return;
+        }
+        let editors: Vec<WindowHandle<Editor>> = cx.update(|cx| {
+            cx.windows()
+                .iter()
+                .filter_map(|window| window.downcast::<Editor>())
+                .collect()
+        });
         for editor in editors {
             // The user can close the window during the question of another one.
             let answer =
@@ -288,10 +315,13 @@ pub fn close<V: 'static>(window: WindowHandle<V>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use futures_channel::oneshot;
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::{actions, fixtures, settings::Settings, theme::Theme};
+    use crate::{actions, fixtures, output::OutputError, settings::Settings, theme::Theme};
 
     #[gpui::test]
     fn a_window_counts_while_it_opens(cx: &mut TestAppContext) {
@@ -317,6 +347,31 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| assert!(!has_normal_window(cx)));
+    }
+
+    #[gpui::test]
+    fn the_app_stays_open_until_a_capture_has_its_output(cx: &mut TestAppContext) {
+        let has_left = Rc::new(Cell::new(false));
+        for result in [Ok(()), Err(OutputError::OpenDocument)] {
+            let is_complete = result.is_ok();
+            let (end, output) = oneshot::channel();
+            cx.update(|cx| {
+                let output = cx.background_spawn(async move { output.await.unwrap() });
+                capture::follow_output(output, cx, |_, _| {});
+                let has_left = has_left.clone();
+                leave(cx, move |_| has_left.set(true));
+            });
+            cx.run_until_parked();
+            assert!(!has_left.get());
+            assert!(end.send(result).is_ok());
+            cx.run_until_parked();
+            assert_eq!(has_left.replace(false), is_complete);
+            // The output ended, so the second command does not wait.
+            let second = has_left.clone();
+            cx.update(|cx| leave(cx, move |_| second.set(true)));
+            cx.run_until_parked();
+            assert!(has_left.replace(false));
+        }
     }
 
     #[test]

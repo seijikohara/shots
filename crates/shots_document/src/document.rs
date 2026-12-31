@@ -52,7 +52,8 @@ pub struct Document {
     redo: Vec<State>,
     /// The state before the current [transaction](Self::begin).
     checkpoint: Option<State>,
-    saved: State,
+    /// The state in the file, or `None` if only the app has the image.
+    saved: Option<State>,
     next_id: u64,
 }
 
@@ -73,7 +74,7 @@ impl Document {
         Self {
             size,
             next_id: state.annotations.len() as u64 + 1,
-            saved: state.clone(),
+            saved: Some(state.clone()),
             state,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -232,12 +233,23 @@ impl Document {
 
     /// Returns whether the state is different from the last saved state.
     pub fn is_modified(&self) -> bool {
-        self.state != self.saved
+        self.saved.as_ref() != Some(&self.state)
+    }
+
+    /// Returns whether another place than the app has the image.
+    pub const fn is_saved(&self) -> bool {
+        self.saved.is_some()
     }
 
     /// Remembers that the file contains the given state.
     pub fn mark_saved(&mut self, state: State) {
-        self.saved = state;
+        self.saved = Some(state);
+    }
+
+    /// Remembers that only the app has the image. The document is then modified
+    /// even without an annotation.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
     }
 
     /// Adds an annotation above the others and returns its identifier.

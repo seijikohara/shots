@@ -367,32 +367,60 @@ fn deliver_from(source: Source, picture: Picture, cx: &mut App) {
             }
         }
         AfterCapture::Copy => {
-            let result = output::copy(job(), cx);
-            cx.spawn(async move |cx| {
-                let result = result.await;
-                cx.update(|cx| match result {
-                    Ok(()) => {
-                        toast::show_with_warning("Copied the screenshot", source.warning(), cx);
-                    }
-                    Err(error) => report_failure("copy", &error, &source, picture, cx),
-                });
-            })
-            .detach();
+            let output = output::copy(job(), cx);
+            follow_output(output, cx, move |result, cx| match result {
+                Ok(()) => {
+                    toast::show_with_warning("Copied the screenshot", source.warning(), cx);
+                }
+                Err(error) => report_failure("copy", &error, &source, picture, cx),
+            });
         }
         AfterCapture::Save => {
             let name = output::file_name(&ZonedDateTime::now());
             let (job, folder, format) = (job(), settings.save_folder(), settings.format);
-            let result = cx.background_spawn(async move { job.save_new(&folder, &name, format) });
-            cx.spawn(async move |cx| {
-                let result = result.await;
-                cx.update(|cx| match result {
-                    Ok(file) => toast::show_file(file, source.warning(), cx),
-                    Err(error) => report_failure("save", &error, &source, picture, cx),
-                });
-            })
-            .detach();
+            let output = cx.background_spawn(async move { job.save_new(&folder, &name, format) });
+            follow_output(output, cx, move |result, cx| match result {
+                Ok(file) => toast::show_file(file, source.warning(), cx),
+                Err(error) => report_failure("save", &error, &source, picture, cx),
+            });
         }
     }
+}
+
+/// The end of the last automatic output. The value is `false` after a failure.
+#[derive(Default)]
+struct LastOutput(Option<oneshot::Receiver<bool>>);
+
+impl Global for LastOutput {}
+
+/// Calls `show` with the result of an automatic output.
+pub fn follow_output<T: 'static>(
+    output: Task<Result<T, OutputError>>,
+    cx: &mut App,
+    show: impl FnOnce(Result<T, OutputError>, &mut App) + 'static,
+) {
+    let earlier = running_output(cx);
+    let (end, receiver) = oneshot::channel();
+    cx.default_global::<LastOutput>().0 = Some(receiver);
+    cx.spawn(async move |cx| {
+        let result = output.await;
+        let is_complete = result.is_ok();
+        cx.update(|cx| show(result, cx));
+        let is_earlier_complete = match earlier {
+            Some(earlier) => earlier.await.unwrap_or(true),
+            None => true,
+        };
+        // Only the end of the app waits for the value.
+        let _ = end.send(is_complete && is_earlier_complete);
+    })
+    .detach();
+}
+
+/// Returns the end of the automatic outputs if one still runs. The value is
+/// `false` after a failure.
+pub fn running_output(cx: &mut App) -> Option<oneshot::Receiver<bool>> {
+    let mut output = cx.default_global::<LastOutput>().0.take()?;
+    matches!(output.try_recv(), Ok(None)).then_some(output)
 }
 
 /// Shows why the automatic output failed. An editor keeps the picture of a
@@ -408,7 +436,7 @@ fn report_failure(
         toast::show_error(error, cx);
         return;
     };
-    windows::open_editor(picture, State::default(), None, cx);
+    windows::open_unsaved_editor(picture, cx);
     let failure = format!("Cannot {action} the image: {error}. The image is open in the editor");
     let messages: Vec<&str> = [failure.as_str()]
         .into_iter()
@@ -593,6 +621,33 @@ mod tests {
         assert_eq!(editors(cx), [500, picture.height()]);
         let expected = format!("{FAILURE}. Rows can be missing");
         assert_eq!(message(cx), Some(expected));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[gpui::test]
+    fn an_editor_asks_before_a_long_image_is_lost(cx: &mut TestAppContext) {
+        scroll(200, cx);
+        let file = select_missing_folder("lost", cx);
+        wait(1, cx);
+        click("scroll-done", cx);
+        let editor = |window: &AnyWindowHandle| window.downcast::<Editor>().is_some();
+        let window = cx.windows().into_iter().find(editor).unwrap();
+        let mut window = VisualTestContext::from_window(window, cx);
+        window.dispatch_action(actions::CloseWindow);
+        window.run_until_parked();
+        assert_eq!(window.pending_prompt().unwrap().0, "Save the screenshot?");
+        window.simulate_prompt_answer("Cancel");
+        window.run_until_parked();
+        assert_eq!(editors(cx), [500]);
+
+        // The clipboard has the image too.
+        let mut window =
+            VisualTestContext::from_window(cx.windows().into_iter().find(editor).unwrap(), cx);
+        window.dispatch_action(actions::CopyImage);
+        window.run_until_parked();
+        window.dispatch_action(actions::CloseWindow);
+        window.run_until_parked();
+        assert_eq!(editors(cx), [0; 0]);
         std::fs::remove_file(file).unwrap();
     }
 
