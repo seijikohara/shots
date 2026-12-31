@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    actions::{CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
+    actions::{CONTROLS_CONTEXT, CloseWindow, Minimize, WINDOW_CONTEXT, Zoom},
     assets::IconName,
     theme::shadow,
 };
@@ -292,6 +292,20 @@ impl Render for Tooltip {
             .text_size(px(11.5))
             .child(self.0.clone())
     }
+}
+
+/// Creates a row for controls on a surface that moves the window or that has
+/// keys of its own.
+///
+/// The controls of the library pass the press of the button to the surface below
+/// them, and their Return key would reach the key bindings of the editor.
+pub fn controls() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .key_context(CONTROLS_CONTEXT)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// Creates a surface that appears above other content.

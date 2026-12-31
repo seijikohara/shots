@@ -5,7 +5,7 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, NoopTextSystem, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    VisualTestContext, Window, point, px, size, test::TestWindowExt as _,
 };
 use shots_document::{Color, Method, Pixels as _, Shape, State, Tool};
 use shots_macos::{LoginItemStatus, decode, encode};
@@ -962,6 +962,180 @@ fn a_short_movement_does_not_crop(cx: &mut TestAppContext) {
     drag(cx, at(100., 50.), at(105., 54.));
     cx.simulate_keystrokes("enter");
     assert_eq!(state(&editor, cx).crop, None);
+}
+
+// The controls
+
+/// Moves the keyboard focus to a control with the Tab key.
+fn focus_control(id: &'static str, cx: &mut VisualTestContext) {
+    const MOST_CONTROLS: usize = 60;
+    cx.update(|window, _| window.activate_window());
+    for _ in 0..MOST_CONTROLS {
+        if is_focused(id, cx) {
+            return;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    panic!("the Tab key does not reach {id}");
+}
+
+fn is_focused(id: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id)
+            .is_some_and(|control| control.focused() == Some(true))
+    })
+}
+
+fn is_checked(id: &'static str, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find(id).checked() == Some(true)
+    })
+}
+
+fn click(id: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Presses and releases a key. A button reacts to the release.
+fn press(key: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.press(key, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_return_key_on_a_button_does_not_confirm(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    focus_control("reset-crop", cx);
+    press("enter", cx);
+    assert_eq!(
+        state(&editor, cx).crop,
+        None,
+        "the button only resets the crop"
+    );
+    assert!(cx.update(|window, _| window.try_find("apply-crop").is_some()));
+
+    // The same key outside the controls confirms the crop.
+    drag(cx, at(100., 50.), at(300., 150.));
+    press("enter", cx);
+    let area = shots_document::rect(200., 100., 400., 200.);
+    assert_eq!(state(&editor, cx).crop, Some(area));
+}
+
+/// Presses the button at a position and moves the pointer. The window of a test
+/// panics if a part of the interface moves it.
+fn press_and_move(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    let modifiers = Modifiers::default();
+    let end = position + point(px(5.), px(0.));
+    cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(end, MouseButton::Left, modifiers);
+    cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_control_does_not_move_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    // The button for undo is disabled.
+    for id in ["undo", "Orange", "Thick", "shadow", "pin", "copy", "save"] {
+        let control = cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        });
+        press_and_move(control.center(), cx);
+    }
+}
+
+#[gpui_kit::test]
+#[should_panic(expected = "not implemented")]
+fn the_empty_part_of_the_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    press_and_move(point(px(800.), px(20.)), cx);
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys_select_the_next_color(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    focus_control("Pink", cx);
+    press("right", cx);
+    press("right", cx);
+    let changed = state(&editor, cx);
+    assert_eq!(changed.annotations[0].style.color, Color::PALETTE[2]);
+    assert_eq!(changed.annotations[0].shape, drawn.annotations[0].shape);
+    assert!(is_focused("Yellow", cx));
+
+    // A click returns the keyboard focus to the image.
+    click("Blue", cx);
+    press("right", cx);
+    let moved = state(&editor, cx);
+    assert_eq!(moved.annotations[0].style.color, Color::PALETTE[4]);
+    assert_ne!(moved.annotations[0].shape, drawn.annotations[0].shape);
+}
+
+#[gpui_kit::test]
+fn one_option_stays_selected(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    drag(cx, at(100., 100.), at(300., 200.));
+    let drawn = state(&editor, cx);
+    assert!(is_checked("Medium", cx));
+    click("Medium", cx);
+    assert!(is_checked("Medium", cx));
+    assert_eq!(state(&editor, cx), drawn);
+
+    click("Very thick", cx);
+    assert!(is_checked("Very thick", cx));
+    assert!(!is_checked("Medium", cx));
+    let thick = state(&editor, cx);
+    assert!(thick.annotations[0].style.width > drawn.annotations[0].style.width);
+
+    // The arrow keys move the focus in the group and not the annotation.
+    focus_control("Very thick", cx);
+    press("left", cx);
+    assert!(is_focused("Thick", cx));
+    assert_eq!(state(&editor, cx), thick);
+    press("space", cx);
+    assert!(is_checked("Thick", cx));
+}
+
+#[gpui_kit::test]
+fn the_tools_show_the_current_tool(cx: &mut TestAppContext) {
+    let (_, cx) = open(State::default(), cx);
+    assert!(is_checked("Arrow", cx));
+    click("Rectangle", cx);
+    assert!(is_checked("Rectangle", cx));
+    assert!(!is_checked("Arrow", cx));
+    // The click returns the keyboard focus to the image.
+    press("e", cx);
+    press("o", cx);
+    assert!(is_checked("Ellipse", cx));
+}
+
+#[gpui_kit::test]
+fn the_controls_of_a_backdrop_change_it(cx: &mut TestAppContext) {
+    let (editor, cx) = open(State::default(), cx);
+    press("b", cx);
+    let backdrop = |cx: &VisualTestContext| state(&editor, cx).backdrop;
+    assert!(is_checked("no-backdrop", cx));
+    click("Sunrise", cx);
+    let first = backdrop(cx).unwrap();
+    assert!(is_checked("M", cx));
+    click("L", cx);
+    assert!(backdrop(cx).unwrap().padding > first.padding);
+    click("backdrop-shadow", cx);
+    assert!(!backdrop(cx).unwrap().shadow);
+    click("no-backdrop", cx);
+    assert_eq!(backdrop(cx), None);
 }
 
 // The private words

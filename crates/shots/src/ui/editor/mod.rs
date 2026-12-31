@@ -1512,13 +1512,13 @@ impl Render for Editor {
             .on_action(cx.listener(|this, _: &ZoomToFit, _, cx| this.zoom_to_fit(cx)))
             .on_action(cx.listener(|this, _: &ActualSize, _, cx| this.show_actual_size(cx)))
             .map(|root| self.with_text_actions(root, cx))
-            .child(self.title_bar(&theme, window, cx))
+            .child(self.title_bar(window, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.tool_rail(&theme))
+                    .child(self.tool_rail(cx))
                     .child(
                         div()
                             .id("canvas")
@@ -1539,6 +1539,6 @@ impl Render for Editor {
                             .child(self.canvas(cx)),
                     ),
             )
-            .child(self.status_bar(&theme, window, cx))
+            .child(self.status_bar(cx))
     }
 }

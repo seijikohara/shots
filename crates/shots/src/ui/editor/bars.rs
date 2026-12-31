@@ -1,8 +1,19 @@
 //! The controls around the image.
 
 use gpui_kit::{
-    AnyElement, Context, Hsla, IntoElement, MouseButton, Role, SharedString, Toggled, Window,
-    canvas, component::Theme, div, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, Axis, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString, Window,
+    base::{Radio, RadioGroup},
+    canvas,
+    component::{
+        ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, TitleBar,
+        button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+        separator::Separator,
+        status_bar::StatusBar,
+        tooltip::Tooltip,
+    },
+    div, linear_color_stop, linear_gradient,
+    prelude::*,
+    px,
 };
 use shots_document::{
     Annotation, AnnotationId, Color, Fill, Method, Rect, Shape, Stamp, Style, Tool,
@@ -11,24 +22,28 @@ use shots_document::{
 use super::{CORNER_RADIUS, Editor, PADDINGS, WIDTHS, count};
 use crate::{
     actions::{
-        BringToFront, CopyImage, CopyText, Delete, Pin, RedactPrivateText, Redo, Save, SelectTool,
-        SendToBack, TOOLS, Undo, ZoomIn, ZoomOut, ZoomToFit, dispatch,
+        BringToFront, Confirm, CopyImage, CopyText, Delete, EDITOR_CONTEXT, OPTIONS_CONTEXT, Pin,
+        RedactPrivateText, Redo, Save, SelectTool, SendToBack, TOOLS, Undo, ZoomIn, ZoomOut,
+        ZoomToFit, dispatch,
     },
     assets::IconName,
     output::DragFile,
     painter::{Painter, View, hsla},
     settings::Settings,
-    theme::{guide, tabular_digits},
-    ui::components::{Button, control, divider, radio_group, tooltip},
+    theme::{BODY, guide, tabular_digits},
+    ui::components::{controls, floating},
 };
 
 const TITLE_BAR_HEIGHT: gpui_kit::Pixels = px(46.);
 const STATUS_BAR_HEIGHT: gpui_kit::Pixels = px(34.);
-/// The space for the buttons that close, minimize, and zoom the window.
-const WINDOW_BUTTONS_WIDTH: gpui_kit::Pixels = px(78.);
+/// The space before the first control in a full screen, which hides the buttons
+/// of the window.
+const FULL_SCREEN_MARGIN: gpui_kit::Pixels = px(12.);
 const RAIL_WIDTH: gpui_kit::Pixels = px(46.);
-const TOOL_SIZE: gpui_kit::Pixels = px(32.);
 const SWATCH_SIZE: gpui_kit::Pixels = px(18.);
+/// A window that is not as wide has no space for the longest label.
+const WIDE_WINDOW: gpui_kit::Pixels = px(960.);
+const SEPARATOR_HEIGHT: gpui_kit::Pixels = px(18.);
 
 /// The controls that apply to the selection or to the current tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,10 +140,10 @@ struct DragPreview;
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::ui::components::floating(cx)
+        floating(cx)
             .px_2p5()
             .py_1()
-            .text_size(px(12.))
+            .text_size(BODY)
             .child("Drop the image in another app")
     }
 }
@@ -136,83 +151,94 @@ impl Render for DragPreview {
 impl Editor {
     pub(super) fn title_bar(
         &self,
-        theme: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let left = if window.is_fullscreen() {
-            px(12.)
-        } else {
-            WINDOW_BUTTONS_WIDTH
-        };
-        div()
-            .id("title-bar")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
+        TitleBar::new()
             .h(TITLE_BAR_HEIGHT)
-            .pl(left)
-            .pr_2p5()
-            .border_b_1()
-            .border_color(theme.border)
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            })
-            .child(
-                Button::icon_only("undo", "Undo", IconName::Undo)
-                    .hint("⌘Z")
-                    .enabled(self.document.can_undo())
-                    .on_click(dispatch(Undo)),
-            )
-            .child(
-                Button::icon_only("redo", "Redo", IconName::Redo)
-                    .hint("⇧⌘Z")
-                    .enabled(self.document.can_redo())
-                    .on_click(dispatch(Redo)),
-            )
-            .child(divider(theme))
+            .when(window.is_fullscreen(), |this| this.pl(FULL_SCREEN_MARGIN))
             .child(
                 div()
                     .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .size_full()
                     .items_center()
                     .gap_2()
-                    .children(self.style_controls(theme, cx)),
-            )
-            .child(
-                Button::icon_only("pin", "Pin above all windows", IconName::Pin)
-                    .hint("⌘P")
-                    .on_click(dispatch(Pin)),
-            )
-            .child(
-                Button::new("copy", "Copy")
-                    .icon(IconName::Copy)
-                    .hint("⇧⌘C")
-                    .on_click(dispatch(CopyImage)),
-            )
-            .child(
-                Button::new("save", "Save")
-                    .icon(IconName::Save)
-                    .hint("⌘S")
-                    .primary()
-                    .on_click(dispatch(Save)),
+                    .pr_2p5()
+                    .child(
+                        controls()
+                            .gap_1()
+                            .child(
+                                icon_button("undo", IconName::Undo)
+                                    .tooltip_with_action("Undo", &Undo, Some(EDITOR_CONTEXT))
+                                    .disabled(!self.document.can_undo())
+                                    .on_click(dispatch(Undo)),
+                            )
+                            .child(
+                                icon_button("redo", IconName::Redo)
+                                    .tooltip_with_action("Redo", &Redo, Some(EDITOR_CONTEXT))
+                                    .disabled(!self.document.can_redo())
+                                    .on_click(dispatch(Redo)),
+                            )
+                            .child(separator()),
+                    )
+                    .child(
+                        // The space after the controls moves the window.
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(controls().gap_2().children(self.style_controls(window, cx))),
+                    )
+                    .child(
+                        controls()
+                            .gap_2()
+                            .child(
+                                icon_button("pin", IconName::Pin)
+                                    .tooltip_with_action(
+                                        "Pin above all windows",
+                                        &Pin,
+                                        Some(EDITOR_CONTEXT),
+                                    )
+                                    .on_click(dispatch(Pin)),
+                            )
+                            .child(
+                                Button::new("copy")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Copy)
+                                    .label("Copy")
+                                    .tooltip_with_action(
+                                        "Copy the image",
+                                        &CopyImage,
+                                        Some(EDITOR_CONTEXT),
+                                    )
+                                    .on_click(dispatch(CopyImage)),
+                            )
+                            .child(
+                                Button::new("save")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Save)
+                                    .label("Save")
+                                    .tooltip_with_action(
+                                        "Save the image",
+                                        &Save,
+                                        Some(EDITOR_CONTEXT),
+                                    )
+                                    .on_click(dispatch(Save)),
+                            ),
+                    ),
             )
     }
 
     /// Returns the controls for the selection, or for the current tool.
-    fn style_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn style_controls(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tool = self.tool;
         match tool {
-            Tool::Crop => return self.crop_controls(theme, cx),
+            Tool::Crop => return self.crop_controls(cx),
             Tool::Backdrop if self.selection.is_empty() => {
-                return self.backdrop_controls(theme, cx);
+                return self.backdrop_controls(cx);
             }
             _ => {}
         }
@@ -245,29 +271,22 @@ impl Editor {
 
         let mut elements: Vec<AnyElement> = Vec::new();
         if controls.stamp {
-            elements.push(
-                self.stamp_picker(options.stamp, theme, cx)
-                    .into_any_element(),
-            );
+            elements.push(self.stamp_picker(options.stamp, cx).into_any_element());
         }
         if controls.method {
-            elements.push(
-                self.method_picker(options.method, theme, cx)
-                    .into_any_element(),
-            );
+            elements.push(self.method_picker(options.method, cx).into_any_element());
         }
         // Only a cover has a color.
         if controls.color || (controls.method && options.method == Method::Cover) {
-            elements.push(self.color_picker(style.color, theme, cx).into_any_element());
+            elements.push(self.color_picker(style.color, cx).into_any_element());
         }
         if controls.width {
-            elements.push(self.width_picker(style, theme, cx).into_any_element());
+            elements.push(self.width_picker(style, cx).into_any_element());
         }
         if controls.filled {
             let is_on = style.filled;
             elements.push(
-                Button::icon_only("filled", "Fill", IconName::Fill)
-                    .toggled(is_on)
+                switch_button("filled", "Fill", IconName::Fill, is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
                             window,
@@ -282,8 +301,7 @@ impl Editor {
         if controls.outlined {
             let is_on = style.outlined;
             elements.push(
-                Button::icon_only("outlined", "White border", IconName::Outline)
-                    .toggled(is_on)
+                switch_button("outlined", "White border", IconName::Outline, is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
                             window,
@@ -298,8 +316,7 @@ impl Editor {
         if controls.shadow {
             let is_on = style.shadow;
             elements.push(
-                Button::icon_only("shadow", "Shadow", IconName::Shadow)
-                    .toggled(is_on)
+                switch_button("shadow", "Shadow", IconName::Shadow, is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
                             window,
@@ -314,8 +331,7 @@ impl Editor {
         if controls.rounded {
             let is_on = options.rounded;
             elements.push(
-                Button::icon_only("rounded", "Round corners", IconName::Corners)
-                    .toggled(is_on)
+                switch_button("rounded", "Round corners", IconName::Corners, is_on)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.restyle(
                             window,
@@ -332,11 +348,20 @@ impl Editor {
             );
         }
         if controls.method {
+            let is_wide = window.viewport_size().width >= WIDE_WINDOW;
             elements.push(
-                Button::new("private", "Find private text")
+                Button::new("private")
+                    .outline()
+                    .small()
                     .icon(IconName::Shield)
-                    .hint("⇧⌘X")
-                    .enabled(!self.is_working)
+                    .when(is_wide, |this| this.label("Find private text"))
+                    .accessibility_label("Find private text")
+                    .tooltip_with_action(
+                        "Find private text",
+                        &RedactPrivateText,
+                        Some(EDITOR_CONTEXT),
+                    )
+                    .disabled(self.is_working)
                     .on_click(dispatch(RedactPrivateText))
                     .into_any_element(),
             );
@@ -344,183 +369,125 @@ impl Editor {
         elements
     }
 
-    fn color_picker(
-        &self,
-        selected: Color,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn color_picker(&self, selected: Color, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const NAMES: [&str; Color::PALETTE.len()] = [
             "Pink", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "White",
         ];
         let swatches = Color::PALETTE.into_iter().zip(NAMES).map(|(color, name)| {
-            swatch(name, color == selected, theme)
-                .bg(hsla(color))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.restyle(
-                        window,
-                        cx,
-                        |last| last.color = color,
-                        |annotation| annotation.style.color = color,
-                    );
-                }))
+            let select = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.restyle(
+                    window,
+                    cx,
+                    |last| last.color = color,
+                    |annotation| annotation.style.color = color,
+                );
+            };
+            swatch(name, color == selected, select, cx).bg(hsla(color))
         });
-        div()
-            .id("colors")
-            .role(Role::RadioGroup)
-            .aria_label("Color")
-            .flex()
-            .flex_none()
-            .gap_1()
-            .children(swatches.collect::<Vec<_>>())
+        options("colors", "Color", swatches.collect::<Vec<_>>())
     }
 
-    fn width_picker(
-        &self,
-        style: Style,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn width_picker(&self, style: Style, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const NAMES: [&str; WIDTHS.len()] = ["Thin", "Medium", "Thick", "Very thick"];
         let scale = self.picture.scale();
-        let options = WIDTHS.into_iter().zip(NAMES).enumerate();
-        let options = options.map(|(index, (width, name))| {
+        let items = WIDTHS.into_iter().zip(NAMES).enumerate();
+        let items = items.map(|(index, (width, name))| {
             // A handle can create a width between the options.
             let is_selected = (style.width - width * scale).abs() < 0.01;
-            let color = if is_selected {
-                theme.background
-            } else {
-                theme.foreground
-            };
-            let (active, hover) = (theme.primary, theme.accent);
-            control(name, Role::RadioButton, name, theme)
-                .aria_toggled(Toggled::from(is_selected))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(6.))
-                .map(|this| match is_selected {
-                    true => this.bg(active),
-                    false => this.hover(move |style| style.bg(hover)),
-                })
-                .tooltip(tooltip(name))
-                .child(
-                    div()
-                        .size(px(3. + 3. * index as f32))
-                        .rounded_full()
-                        .bg(color),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let width = width * this.picture.scale();
-                    this.restyle(
-                        window,
-                        cx,
-                        |last| last.width = index,
-                        |annotation| annotation.style.width = width,
-                    );
-                }))
-        });
-        div()
-            .id("widths")
-            .role(Role::RadioGroup)
-            .aria_label("Size")
-            .flex()
-            .flex_none()
-            .children(options.collect::<Vec<_>>())
-    }
-
-    fn stamp_picker(
-        &self,
-        selected: Stamp,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let options = Stamp::ALL.into_iter().map(|stamp| {
-            let name = stamp_name(stamp);
-            let is_selected = stamp == selected;
-            control(name, Role::RadioButton, name, theme)
-                .aria_toggled(Toggled::from(is_selected))
-                .p(px(2.))
+            let dot = div()
+                .size(px(3. + 3. * index as f32))
                 .rounded_full()
-                .when(is_selected, |this| this.border_color(guide()))
-                .tooltip(tooltip(name))
-                .child(stamp_preview(stamp))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.restyle(
-                        window,
-                        cx,
-                        |last| last.options.stamp = stamp,
-                        |annotation| {
-                            if let Shape::Stamp { stamp: old, .. } = &mut annotation.shape {
-                                *old = stamp;
-                            }
-                        },
-                    );
-                }))
+                .bg(cx.theme().foreground);
+            option(name, is_selected, cx).tooltip(name).child(dot)
         });
-        div()
-            .id("stamps")
-            .role(Role::RadioGroup)
-            .aria_label("Symbol")
-            .flex()
-            .flex_none()
-            .gap_0p5()
-            .children(options.collect::<Vec<_>>())
+        choice("widths", "Size", items)
+            .on_click(select_with(cx, |this, index, window, cx| {
+                let width = WIDTHS[index] * this.picture.scale();
+                this.restyle(
+                    window,
+                    cx,
+                    |last| last.width = index,
+                    |annotation| annotation.style.width = width,
+                );
+            }))
+            .in_options()
     }
 
-    fn method_picker(
-        &self,
-        selected: Method,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let editor = cx.weak_entity();
-        let name = |method| match method {
-            Method::Pixelate => "Pixelate",
-            Method::Blur => "Blur",
-            Method::Cover => "Cover",
-        };
-        radio_group(
-            "Method",
-            &Method::ALL,
-            selected,
-            name,
-            theme,
-            move |method, window, cx| {
-                let _ = editor.update(cx, |this, cx| {
-                    this.restyle(
-                        window,
-                        cx,
-                        |last| last.options.method = method,
-                        |annotation| {
-                            if let Shape::Redaction { method: old, .. } = &mut annotation.shape {
-                                *old = method;
-                            }
-                        },
-                    );
-                });
-            },
-        )
+    fn stamp_picker(&self, selected: Stamp, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let items = Stamp::ALL.into_iter().map(|stamp| {
+            let name = stamp_name(stamp);
+            option(name, stamp == selected, cx)
+                .tooltip(name)
+                .child(stamp_preview(stamp))
+        });
+        choice("stamps", "Symbol", items)
+            .on_click(select_with(cx, |this, index, window, cx| {
+                let stamp = Stamp::ALL[index];
+                this.restyle(
+                    window,
+                    cx,
+                    |last| last.options.stamp = stamp,
+                    |annotation| {
+                        if let Shape::Stamp { stamp: old, .. } = &mut annotation.shape {
+                            *old = stamp;
+                        }
+                    },
+                );
+            }))
+            .in_options()
     }
 
-    fn crop_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn method_picker(&self, selected: Method, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let items = Method::ALL.into_iter().map(|method| {
+            let name = match method {
+                Method::Pixelate => "Pixelate",
+                Method::Blur => "Blur",
+                Method::Cover => "Cover",
+            };
+            option(name, method == selected, cx).label(name)
+        });
+        choice("methods", "Method", items)
+            .outline()
+            .segmented()
+            .on_click(select_with(cx, |this, index, window, cx| {
+                let method = Method::ALL[index];
+                this.restyle(
+                    window,
+                    cx,
+                    |last| last.options.method = method,
+                    |annotation| {
+                        if let Shape::Redaction { method: old, .. } = &mut annotation.shape {
+                            *old = method;
+                        }
+                    },
+                );
+            }))
+            .in_options()
+    }
+
+    fn crop_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let crop = self.crop.unwrap_or_default();
         vec![
-            pixel_size(crop, theme).into_any_element(),
-            Button::new("reset-crop", "Whole image")
-                .enabled(self.can_move_crop())
+            pixel_size(crop).into_any_element(),
+            Button::new("reset-crop")
+                .outline()
+                .small()
+                .label("Whole image")
+                .disabled(!self.can_move_crop())
                 .on_click(cx.listener(|this, _, _, cx| this.reset_crop(cx)))
                 .into_any_element(),
-            Button::new("apply-crop", "Crop")
+            Button::new("apply-crop")
+                .outline()
+                .small()
                 .icon(IconName::Check)
-                .hint("Return")
+                .label("Crop")
+                .tooltip_with_action("Apply the crop", &Confirm, Some(EDITOR_CONTEXT))
                 .on_click(cx.listener(|this, _, _, cx| this.apply_crop(cx)))
                 .into_any_element(),
         ]
     }
 
-    fn backdrop_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn backdrop_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         const NAMES: [&str; Fill::PRESETS.len()] = [
             "Dusk", "Sunrise", "Lagoon", "Orchid", "Slate", "Fog", "White", "Black",
         ];
@@ -529,7 +496,11 @@ impl Editor {
         let default = self.default_backdrop();
         let scale = self.picture.scale();
 
-        let none = Button::new("no-backdrop", "None")
+        let none = Button::new("no-backdrop")
+            .ghost()
+            .small()
+            .label("None")
+            .selected(current.is_none())
             .toggled(current.is_none())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.set_backdrop(|_| None, window, cx);
@@ -541,77 +512,69 @@ impl Editor {
                 linear_color_stop(hsla(fill.0), 0.),
                 linear_color_stop(hsla(fill.1), 1.),
             );
-            swatch(name, is_selected, theme)
-                .bg(gradient)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_backdrop(
-                        |old| {
-                            Some(shots_document::Backdrop {
-                                fill,
-                                ..old.unwrap_or(default)
-                            })
-                        },
-                        window,
-                        cx,
-                    );
-                }))
+            let select = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.set_backdrop(
+                    |old| {
+                        Some(shots_document::Backdrop {
+                            fill,
+                            ..old.unwrap_or(default)
+                        })
+                    },
+                    window,
+                    cx,
+                );
+            };
+            swatch(name, is_selected, select, cx).bg(gradient)
         });
         let mut elements = vec![
             none.into_any_element(),
-            div()
-                .flex()
-                .flex_none()
-                .gap_1()
-                .children(fills.collect::<Vec<_>>())
-                .into_any_element(),
+            options("backdrops", "Backdrop", fills.collect::<Vec<_>>()).into_any_element(),
         ];
         let Some(backdrop) = current else {
             return elements;
         };
-        let selected = PADDINGS
-            .iter()
-            .position(|padding| (padding * scale - backdrop.padding).abs() < 0.01)
-            .unwrap_or(PADDINGS.len());
-        let editor = cx.weak_entity();
+        let paddings = PADDINGS.into_iter().zip(PADDING_NAMES);
+        let paddings = paddings.map(|(padding, name)| {
+            let is_selected = (padding * scale - backdrop.padding).abs() < 0.01;
+            option(name, is_selected, cx).label(name)
+        });
         elements.push(
-            radio_group(
-                "Space",
-                &[0, 1, 2],
-                selected,
-                |index| PADDING_NAMES[index],
-                theme,
-                move |index, window, cx| {
-                    let _ = editor.update(cx, |this, cx| {
-                        let padding = PADDINGS[index] * scale;
-                        let change = |old: Option<shots_document::Backdrop>| {
-                            old.map(|old| shots_document::Backdrop { padding, ..old })
-                        };
-                        this.set_backdrop(change, window, cx);
-                    });
-                },
-            )
-            .into_any_element(),
-        );
-        let is_round = backdrop.corner_radius > 0.;
-        elements.push(
-            Button::icon_only("backdrop-corners", "Round corners", IconName::Corners)
-                .toggled(is_round)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let corner_radius = if is_round { 0. } else { CORNER_RADIUS * scale };
+            choice("paddings", "Space", paddings)
+                .outline()
+                .segmented()
+                .on_click(select_with(cx, move |this, index, window, cx| {
+                    let padding = PADDINGS[index] * scale;
                     let change = |old: Option<shots_document::Backdrop>| {
-                        old.map(|old| shots_document::Backdrop {
-                            corner_radius,
-                            ..old
-                        })
+                        old.map(|old| shots_document::Backdrop { padding, ..old })
                     };
                     this.set_backdrop(change, window, cx);
                 }))
+                .in_options()
                 .into_any_element(),
+        );
+        let is_round = backdrop.corner_radius > 0.;
+        elements.push(
+            switch_button(
+                "backdrop-corners",
+                "Round corners",
+                IconName::Corners,
+                is_round,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let corner_radius = if is_round { 0. } else { CORNER_RADIUS * scale };
+                let change = |old: Option<shots_document::Backdrop>| {
+                    old.map(|old| shots_document::Backdrop {
+                        corner_radius,
+                        ..old
+                    })
+                };
+                this.set_backdrop(change, window, cx);
+            }))
+            .into_any_element(),
         );
         let shadow = backdrop.shadow;
         elements.push(
-            Button::icon_only("backdrop-shadow", "Shadow", IconName::Shadow)
-                .toggled(shadow)
+            switch_button("backdrop-shadow", "Shadow", IconName::Shadow, shadow)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let change = |old: Option<shots_document::Backdrop>| {
                         old.map(|old| shots_document::Backdrop {
@@ -626,112 +589,113 @@ impl Editor {
         elements
     }
 
-    pub(super) fn tool_rail(&self, theme: &Theme) -> impl IntoElement + use<> {
+    /// Returns the tools.
+    ///
+    /// The toolbar of the library arranges its buttons only in a row, so the app
+    /// draws the column.
+    pub(super) fn tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current = self.tool;
-        div()
+        controls()
             .id("tools")
             .role(Role::Toolbar)
             .aria_label("Tools")
-            .flex()
-            .flex_none()
             .flex_col()
-            .items_center()
             .gap_0p5()
             .w(RAIL_WIDTH)
             .py_1p5()
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(cx.theme().border)
             .overflow_y_scroll()
-            .children(TOOLS.iter().map(|&(tool, name, key)| {
-                Button::icon_only(name, name, IconName::of_tool(tool))
-                    .hint(key.to_uppercase())
-                    .size(TOOL_SIZE)
+            .children(TOOLS.iter().map(|&(tool, name, _)| {
+                icon_button(name, IconName::of_tool(tool))
+                    .with_size(Size::Medium)
+                    .tooltip_with_action(name, &SelectTool(tool), Some(EDITOR_CONTEXT))
+                    .selected(tool == current)
                     .toggled(tool == current)
                     .on_click(dispatch(SelectTool(tool)))
             }))
     }
 
-    pub(super) fn status_bar(
-        &self,
-        theme: &Theme,
-        _: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let percent = (self.relative_zoom() * 100.).round();
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        let selection = (!self.selection.is_empty()).then(|| {
+            controls()
+                .gap_1p5()
+                .child(count(self.selection.len(), "annotation"))
+                .child(
+                    icon_button("front", IconName::Front)
+                        .tooltip_with_action("Bring to front", &BringToFront, Some(EDITOR_CONTEXT))
+                        .on_click(dispatch(BringToFront)),
+                )
+                .child(
+                    icon_button("back", IconName::Back)
+                        .tooltip_with_action("Send to back", &SendToBack, Some(EDITOR_CONTEXT))
+                        .on_click(dispatch(SendToBack)),
+                )
+                .child(
+                    icon_button("delete", IconName::Trash)
+                        .tooltip_with_action("Delete", &Delete, Some(EDITOR_CONTEXT))
+                        .on_click(dispatch(Delete)),
+                )
+                .child(separator())
+        });
+        let image = controls()
             .gap_1p5()
+            .child(
+                icon_button("copy-text", IconName::Scan)
+                    .tooltip_with_action(
+                        "Copy the text of the image",
+                        &CopyText,
+                        Some(EDITOR_CONTEXT),
+                    )
+                    .disabled(self.is_working)
+                    .on_click(dispatch(CopyText)),
+            )
+            .child(separator())
+            .child(
+                icon_button("zoom-out", IconName::Minus)
+                    .tooltip_with_action("Zoom out", &ZoomOut, Some(EDITOR_CONTEXT))
+                    .on_click(dispatch(ZoomOut)),
+            )
+            .child(
+                Button::new("zoom-to-fit")
+                    .ghost()
+                    .small()
+                    .w(px(56.))
+                    .font_features(tabular_digits())
+                    .label(format!("{percent}%"))
+                    .accessibility_label("Zoom to fit")
+                    .tooltip_with_action("Zoom to fit", &ZoomToFit, Some(EDITOR_CONTEXT))
+                    .on_click(dispatch(ZoomToFit)),
+            )
+            .child(
+                icon_button("zoom-in", IconName::Plus)
+                    .tooltip_with_action("Zoom in", &ZoomIn, Some(EDITOR_CONTEXT))
+                    .on_click(dispatch(ZoomIn)),
+            )
+            .child(separator());
+        StatusBar::new()
+            .flex_none()
             .h(STATUS_BAR_HEIGHT)
-            .px_2p5()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(pixel_size(self.document.canvas(), theme))
+            .left(pixel_size(self.document.canvas()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px_2()
                     .truncate()
-                    .text_color(theme.muted_foreground)
                     .children(self.notice.clone()),
             )
-            .when(!self.selection.is_empty(), |this| {
-                let selected = count(self.selection.len(), "annotation");
-                this.child(div().text_color(theme.muted_foreground).child(selected))
-                    .child(
-                        Button::icon_only("front", "Bring to front", IconName::Front)
-                            .hint("⇧⌘]")
-                            .on_click(dispatch(BringToFront)),
-                    )
-                    .child(
-                        Button::icon_only("back", "Send to back", IconName::Back)
-                            .hint("⇧⌘[")
-                            .on_click(dispatch(SendToBack)),
-                    )
-                    .child(
-                        Button::icon_only("delete", "Delete", IconName::Trash)
-                            .hint("⌫")
-                            .on_click(dispatch(Delete)),
-                    )
-                    .child(divider(theme))
-            })
-            .child(
-                Button::icon_only("copy-text", "Copy the text of the image", IconName::Scan)
-                    .hint("⌥⌘C")
-                    .enabled(!self.is_working)
-                    .on_click(dispatch(CopyText)),
-            )
-            .child(divider(theme))
-            .child(
-                Button::icon_only("zoom-out", "Zoom out", IconName::Minus)
-                    .hint("⌘−")
-                    .on_click(dispatch(ZoomOut)),
-            )
-            .child(
-                control("zoom-to-fit", Role::Button, "Zoom to fit", theme)
-                    .w(px(46.))
-                    .rounded(px(6.))
-                    .text_center()
-                    .font_features(tabular_digits())
-                    .tooltip(tooltip("Zoom to fit  ⌘9"))
-                    .on_click(dispatch(ZoomToFit))
-                    .child(format!("{percent}%")),
-            )
-            .child(
-                Button::icon_only("zoom-in", "Zoom in", IconName::Plus)
-                    .hint("⌘+")
-                    .on_click(dispatch(ZoomIn)),
-            )
-            .child(divider(theme))
-            .child(self.drag_source(theme, cx))
+            .when_some(selection, StatusBar::right)
+            .right(image)
+            .right(self.drag_source(cx))
     }
 
     /// Returns the control for a drag of the image to another app.
-    fn drag_source(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// No component of the library starts a drag of a file to another app.
+    fn drag_source(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let editor = cx.weak_entity();
-        let hover = theme.accent;
+        let (color, hover) = (cx.theme().foreground, cx.theme().accent);
         div()
             .id("drag-image")
             .role(Role::Button)
@@ -743,12 +707,10 @@ impl Editor {
             .h(px(26.))
             .px_2()
             .rounded(px(6.))
+            .text_color(color)
             .cursor_grab()
             .hover(move |style| style.bg(hover))
-            .child(crate::ui::components::icon(
-                IconName::Grip,
-                theme.muted_foreground,
-            ))
+            .child(Icon::new(IconName::Grip).small())
             .child("Drag image")
             .on_mouse_down(
                 MouseButton::Left,
@@ -772,23 +734,123 @@ impl Editor {
     }
 }
 
+/// Creates a button that shows only an icon. Its tooltip is also its name.
+fn icon_button(id: &'static str, icon: IconName) -> Button {
+    Button::new(id).ghost().small().icon(icon)
+}
+
+/// Creates a button that turns an option on or off.
+fn switch_button(id: &'static str, name: &'static str, icon: IconName, is_on: bool) -> Button {
+    icon_button(id, icon)
+        .tooltip(name)
+        .selected(is_on)
+        .toggled(is_on)
+}
+
+fn separator() -> Separator {
+    Separator::vertical().h(SEPARATOR_HEIGHT)
+}
+
+/// Creates a group of options. Exactly one option is selected.
+fn choice(
+    id: &'static str,
+    name: &'static str,
+    items: impl IntoIterator<Item = Toggle>,
+) -> ToggleGroup {
+    ToggleGroup::new(id)
+        .accessibility_label(name)
+        .single()
+        .small()
+        .gap_0p5()
+        .children(items)
+}
+
+/// Creates an option of a [`choice`]. A selected option has the same background
+/// as a selected button, because the color of the library is hardly visible.
+fn option(name: &'static str, is_selected: bool, cx: &Context<Editor>) -> Toggle {
+    let selection = cx.theme().secondary_active;
+    Toggle::new(name)
+        .checked(is_selected)
+        .when(is_selected, |this| this.bg(selection))
+}
+
+/// Returns the handler for a [`choice`].
+fn select_with(
+    cx: &Context<Editor>,
+    select: impl Fn(&mut Editor, usize, &mut Window, &mut Context<Editor>) + 'static,
+) -> impl Fn(&Vec<bool>, &mut Window, &mut gpui_kit::App) + 'static {
+    let editor = cx.weak_entity();
+    move |checks, window, cx| {
+        // A click on the selected option turns it off, but one option must stay
+        // selected.
+        let Some(index) = checks.iter().position(|is_checked| *is_checked) else {
+            return;
+        };
+        let _ = editor.update(cx, |editor, cx| select(editor, index, window, cx));
+    }
+}
+
+/// Lets the arrow keys move between the options of a group.
+trait Options: IntoElement + Sized {
+    fn in_options(self) -> Div {
+        div().flex().key_context(OPTIONS_CONTEXT).child(self)
+    }
+}
+
+impl Options for ToggleGroup {}
+impl Options for RadioGroup {}
+
+/// Creates a group of swatches. The arrow keys select the next color.
+///
+/// The components of the library show no colors in a group of radio buttons, so
+/// the app draws them. The base library supplies the keys and the roles.
+fn options(id: &'static str, name: &'static str, swatches: Vec<Radio>) -> Div {
+    let size = swatches.len();
+    let swatches = swatches.into_iter().zip(1..);
+    RadioGroup::new(id)
+        .axis(Axis::Horizontal)
+        .aria_label(name)
+        .flex()
+        .flex_none()
+        .gap_1()
+        .children(swatches.map(|(swatch, position)| swatch.set_position(position, size)))
+        .in_options()
+}
+
 /// Creates a round button that shows a color.
 fn swatch(
     name: &'static str,
     is_selected: bool,
-    theme: &Theme,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+    select: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
+    cx: &Context<Editor>,
+) -> Radio {
+    let editor = cx.weak_entity();
+    let theme = cx.theme();
     let ring: Hsla = if is_selected { guide() } else { theme.border };
-    control(name, Role::RadioButton, name, theme)
-        .aria_toggled(Toggled::from(is_selected))
+    let focus_ring = theme.ring;
+    Radio::new(name)
+        .accessibility_label(name)
+        .checked(is_selected)
         .size(SWATCH_SIZE)
         .rounded_full()
+        .border_1()
         .border_color(ring)
         .when(is_selected, |this| this.border_2())
-        .tooltip(tooltip(name))
+        .focus_visible(move |style| style.border_2().border_color(focus_ring))
+        .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+        .on_change(move |_, event, window, cx| {
+            let focused = window.focused(cx);
+            let _ = editor.update(cx, |editor, cx| select(editor, window, cx));
+            // The next arrow key must select the next color.
+            if event.is_keyboard()
+                && let Some(focused) = focused
+            {
+                focused.focus(window, cx);
+            }
+        })
 }
 
-fn pixel_size(area: Rect, theme: &Theme) -> impl IntoElement + use<> {
+fn pixel_size(area: Rect) -> impl IntoElement + use<> {
     let text: SharedString = format!(
         "{} × {} px",
         area.size.width.round(),
@@ -797,7 +859,6 @@ fn pixel_size(area: Rect, theme: &Theme) -> impl IntoElement + use<> {
     .into();
     div()
         .flex_none()
-        .text_color(theme.muted_foreground)
         .font_features(tabular_digits())
         .child(text)
 }

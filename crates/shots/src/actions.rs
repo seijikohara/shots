@@ -13,6 +13,11 @@ pub const WINDOW_CONTEXT: &str = "Shots";
 pub const EDITOR_CONTEXT: &str = "Editor";
 /// The key context of the editor while the user writes a text.
 pub const TEXT_CONTEXT: &str = "TextEdit";
+/// The key context of the controls in the editor. Return and Space belong to the
+/// control with the keyboard focus.
+pub const CONTROLS_CONTEXT: &str = "Controls";
+/// The key context of a group of options. The arrow keys belong to the group.
+pub const OPTIONS_CONTEXT: &str = "Options";
 
 /// The website of the project.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -184,7 +189,9 @@ pub fn init(cx: &mut App) {
     let editor = Some(EDITOR_CONTEXT);
     // Letters, arrows, and editing commands must reach a text.
     let outside_text = Some("Editor && !TextEdit");
+    let outside_options = Some("Editor && !TextEdit && !Options");
     let text = Some(TEXT_CONTEXT);
+    let text_outside_options = Some("TextEdit && !Options");
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
@@ -220,9 +227,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-a", SelectAll, outside_text),
         KeyBinding::new("shift-cmd-]", BringToFront, outside_text),
         KeyBinding::new("shift-cmd-[", SendToBack, outside_text),
-        KeyBinding::new("backspace", Delete, outside_text),
+        // A tooltip shows the last key.
         KeyBinding::new("delete", Delete, outside_text),
-        KeyBinding::new("enter", Confirm, Some("Editor && !TextEdit && !Button")),
+        KeyBinding::new("backspace", Delete, outside_text),
+        KeyBinding::new("enter", Confirm, Some("Editor && !TextEdit && !Controls")),
     ]);
     for (key, large_key, x, y) in [
         ("left", "shift-left", -1, 0),
@@ -235,19 +243,19 @@ pub fn init(cx: &mut App) {
             y: y * LARGE_NUDGE,
         };
         cx.bind_keys([
-            KeyBinding::new(key, Nudge { x, y }, outside_text),
-            KeyBinding::new(large_key, large, outside_text),
+            KeyBinding::new(key, Nudge { x, y }, outside_options),
+            KeyBinding::new(large_key, large, outside_options),
         ]);
     }
     cx.bind_keys(TOOLS.map(|(tool, _, key)| KeyBinding::new(key, SelectTool(tool), outside_text)));
     cx.bind_keys([
-        KeyBinding::new("enter", NewLine, text),
+        KeyBinding::new("enter", NewLine, Some("TextEdit && !Controls")),
         KeyBinding::new("backspace", Backspace, text),
         KeyBinding::new("delete", DeleteForward, text),
-        KeyBinding::new("left", Left, text),
-        KeyBinding::new("right", Right, text),
-        KeyBinding::new("up", Up, text),
-        KeyBinding::new("down", Down, text),
+        KeyBinding::new("left", Left, text_outside_options),
+        KeyBinding::new("right", Right, text_outside_options),
+        KeyBinding::new("up", Up, text_outside_options),
+        KeyBinding::new("down", Down, text_outside_options),
         KeyBinding::new("shift-left", SelectLeft, text),
         KeyBinding::new("shift-right", SelectRight, text),
         KeyBinding::new("shift-up", SelectUp, text),
