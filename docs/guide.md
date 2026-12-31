@@ -73,6 +73,7 @@ Shots stops in other situations. A message shows the reason:
 | --- | --- |
 | The image has 15,000 rows or 67 million pixels | Continue with a second capture |
 | The image does not become longer for 60 s | Start again |
+| macOS does not list Shots, so Shots cannot exclude its own windows from the image | Start again |
 
 - **Header and footer:** The visible height does not include a header or a footer that stays.
 - **Incomplete image:** If the capture ends without a clear position, the image ends at the last clear position. A message shows the reason.

@@ -28,6 +28,10 @@ const MENU_LEVEL: isize = 101;
 /// Smaller windows are invisible helpers of an app.
 const MIN_WINDOW_SIZE: f32 = 24.;
 
+/// The number of times that the app reads the list of apps to find itself. The
+/// second list helps if the first one is older than the first window of the app.
+const LIST_ATTEMPTS: usize = 2;
+
 /// A picture with the resolution of its display.
 #[derive(Clone, Debug)]
 pub struct Capture {
@@ -172,26 +176,21 @@ pub struct AreaCapture {
 
 impl AreaCapture {
     /// Prepares the pictures of `area`, in pixels of the display with the
-    /// identifier `display`.
+    /// identifier `display`. Open a window of this app before the call, so that
+    /// macOS lists this app.
     ///
     /// # Errors
     ///
     /// Returns an error if the app has no access, if the display is not
-    /// connected, or if the area is too small.
+    /// connected, if the area is too small, or if macOS does not list this app.
     pub async fn new(display: u32, area: Rect) -> Result<Self, Error> {
-        let content = shareable_content().await?;
+        let (content, apps) = find_in_list(shareable_content, own_apps).await?;
         // SAFETY: The method has no preconditions.
         let screen = unsafe { content.displays() }
             .iter()
             // SAFETY: The method has no preconditions.
             .find(|screen| unsafe { screen.displayID() } == display)
             .ok_or_else(|| Error::Capture("the display is not connected".into()))?;
-        // SAFETY: The method has no preconditions.
-        let apps: Vec<Retained<SCRunningApplication>> = unsafe { content.applications() }
-            .iter()
-            // SAFETY: The method has no preconditions.
-            .filter(|app| u32::try_from(unsafe { app.processID() }) == Ok(std::process::id()))
-            .collect();
         // SAFETY: The filter, the display, and the lists are valid objects.
         let filter = unsafe {
             SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
@@ -218,6 +217,32 @@ impl AreaCapture {
     pub async fn capture(&self) -> Result<Capture, Error> {
         request(&self.filter, Some(self.source)).finish().await
     }
+}
+
+/// Reads a list until it contains this app. The second value is the result of
+/// `find`.
+async fn find_in_list<L, T>(
+    read: impl AsyncFn() -> Result<L, Error>,
+    find: impl Fn(&L) -> Vec<T>,
+) -> Result<(L, Vec<T>), Error> {
+    for _ in 0..LIST_ATTEMPTS {
+        let list = read().await?;
+        let found = find(&list);
+        if !found.is_empty() {
+            return Ok((list, found));
+        }
+    }
+    Err(Error::NotListed)
+}
+
+/// Returns the entries of this app.
+fn own_apps(content: &Retained<SCShareableContent>) -> Vec<Retained<SCRunningApplication>> {
+    // SAFETY: The method has no preconditions.
+    unsafe { content.applications() }
+        .iter()
+        // SAFETY: The method has no preconditions.
+        .filter(|app| u32::try_from(unsafe { app.processID() }) == Ok(std::process::id()))
+        .collect()
 }
 
 /// Converts pixels to points and removes incomplete points at the edges. macOS
@@ -414,9 +439,24 @@ fn window_order() -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    use futures_executor::block_on;
     use shots_document::rect;
 
     use super::*;
+
+    #[test]
+    fn a_repeated_picture_needs_the_entry_of_this_app() {
+        let find = |lists: [Result<&'static [u32], Error>; 2]| {
+            let lists = std::cell::RefCell::new(lists.into_iter());
+            let read = async || lists.borrow_mut().next().unwrap();
+            block_on(find_in_list(read, |list| list.to_vec())).map(|(_, found)| found)
+        };
+        assert_eq!(find([Ok(&[7]), Ok(&[8])]).unwrap(), [7]);
+        assert_eq!(find([Ok(&[]), Ok(&[8])]).unwrap(), [8]);
+        assert!(matches!(find([Ok(&[]), Ok(&[])]), Err(Error::NotListed)));
+        let result = find([Err(Error::NoScreenAccess), Ok(&[8])]);
+        assert!(matches!(result, Err(Error::NoScreenAccess)));
+    }
 
     #[test]
     fn a_repeated_picture_starts_and_ends_at_whole_points() {
