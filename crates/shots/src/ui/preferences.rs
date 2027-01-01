@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, size,
+    px, size, text,
 };
 use shots_macos::{LoginItemStatus, Shortcut};
 
@@ -284,7 +284,7 @@ impl Preferences {
                     .flex_col()
                     .items_start()
                     .gap_2()
-                    .child(div().text_sm().text_color(color).child(text.clone()))
+                    .child(div().text_sm().text_color(color).child(text!(text.clone())))
                     .children(remove)
             });
         }
@@ -434,10 +434,12 @@ impl Preferences {
                                 }),
                         ),
                 )
-                .children(
-                    note.clone()
-                        .map(|note| div().text_sm().text_color(cx.theme().danger).child(note)),
-                )
+                .children(note.clone().map(|note| {
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(text!(note))
+                }))
                 .children(private_words(cx))
         });
         page("Private text")
@@ -458,7 +460,12 @@ fn private_words(cx: &App) -> Option<impl IntoElement + use<>> {
                 .max_w_full()
                 .gap_1()
                 .pr_0p5()
-                .child(div().min_w_0().truncate().child(removed.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(text!(id = ("word", index), removed.clone())),
+                )
                 .child(
                     Button::new(("private-word", index))
                         .ghost()
@@ -550,6 +557,6 @@ impl Render for Preferences {
             .flex()
             .flex_col()
             .child(pages)
-            .child(StatusBar::new().flex_none().child(version))
+            .child(StatusBar::new().flex_none().child(text!(version)))
     }
 }

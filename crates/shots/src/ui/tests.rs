@@ -19,7 +19,9 @@ use crate::{
     settings::{CaptureKind, FileFormat, Resolution, Settings, Storage},
     theme,
     ui::{
+        components::VERSION,
         editor::Editor,
+        overlay::{Overlay, Purpose},
         preferences::{self, LOGIN_ITEM_NAME, PRIVATE_WORDS_NAME, Preferences},
     },
     windows,
@@ -1482,4 +1484,99 @@ fn the_edit_menu_changes_the_field_of_the_settings(cx: &mut TestAppContext) {
     cx.dispatch_action(Undo);
     cx.simulate_keystrokes("enter");
     assert_eq!(private_words(cx), ["Heron"]);
+}
+
+// VoiceOver
+
+/// Returns the names, the values, and the descriptions that VoiceOver reads.
+fn spoken(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    nodes
+        .flat_map(|node| ["label", "value", "description"].map(|key| node["aria"][key].as_str()))
+        .flatten()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn expect_spoken(texts: &[&str], cx: &mut VisualTestContext) {
+    let spoken = spoken(cx);
+    for text in texts {
+        assert!(
+            spoken.iter().any(|spoken| spoken == text),
+            "VoiceOver does not read {text:?}: {spoken:#?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_editor(cx: &mut TestAppContext) {
+    let (_, cx) = open(fixtures::annotations(), cx);
+    cx.simulate_keystrokes("v cmd-a cmd-c");
+    expect_spoken(
+        &[
+            "1880 × 1200 px",
+            "Copied 13 annotations",
+            "13 annotations",
+            "Zoom to fit, 100%",
+            "Drag image",
+        ],
+        cx,
+    );
+    // The crop has a size of its own.
+    cx.simulate_keystrokes("c");
+    drag(cx, at(100., 50.), at(300., 150.));
+    expect_spoken(&["1880 × 1200 px", "400 × 200 px"], cx);
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_selection(cx: &mut TestAppContext) {
+    cx.update(init);
+    let display = size(px(1_280.), px(800.));
+    let (_, cx) = open_view(display, cx, |window, cx| {
+        Overlay::on_single_screen(fixtures::screen(), Purpose::Text, window, cx)
+    });
+    cx.simulate_mouse_move(point(px(1_270.), px(60.)), None, Modifiers::default());
+    expect_spoken(
+        &[
+            "2540, 120",
+            "#4F6D7A",
+            "Drag over the text to copy it. Click for all text in a window. Esc to cancel.",
+        ],
+        cx,
+    );
+}
+
+#[gpui_kit::test]
+fn voiceover_reads_the_texts_of_the_settings(cx: &mut TestAppContext) {
+    let item = FakeLoginItem {
+        error: Some("Operation not permitted"),
+        ..FakeLoginItem::default()
+    };
+    let (_, preferences, cx) = open_settings(item, cx);
+    click_login_item(cx);
+    let version = format!("Shots {VERSION}");
+    expect_spoken(
+        &[
+            "the login item did not change: Operation not permitted",
+            &version,
+        ],
+        cx,
+    );
+
+    show_page(4, &preferences, cx);
+    click_word_field(cx);
+    for word in ["Project Falcon", "ACME", "acme"] {
+        cx.simulate_input(word);
+        cx.simulate_keystrokes("enter");
+    }
+    expect_spoken(
+        &["Project Falcon", "ACME", "The list already contains acme."],
+        cx,
+    );
 }
