@@ -6742,6 +6742,7 @@ dependencies = [
  "objc2-vision",
  "raw-window-handle",
  "shots_document",
+ "tempfile",
  "thiserror 2.0.28",
  "unicode-segmentation",
 ]

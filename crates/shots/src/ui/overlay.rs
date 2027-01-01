@@ -5,9 +5,9 @@
 
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, fill, point, prelude::*,
-    px, size,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Text,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div, fill, point,
+    prelude::*, px, size, text,
 };
 use shots_document::{Color, Pixels as _, Point, Rect, snap_to_square};
 use shots_macos::{NativeWindow, Screen, pointer_position};
@@ -468,7 +468,7 @@ impl Overlay {
         let pointer = self.view(selection).to_window(position);
         let content = size(side, side + LOUPE_CAPTION_HEIGHT);
         let origin = loupe_origin(pointer, content, window.viewport_size());
-        let caption = |text: String| {
+        let caption = |text: Text| {
             floating(cx)
                 .shadow_none()
                 .px_2()
@@ -496,8 +496,8 @@ impl Overlay {
                     )
                     .size(side),
                 )
-                .child(caption(measure))
-                .children(color.map(|color| caption(color.to_string()))),
+                .child(caption(text!(measure)))
+                .children(color.map(|color| caption(text!(color.to_string())))),
         )
     }
 }
@@ -614,7 +614,13 @@ impl Render for Overlay {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(floating(cx).px_3().py_1p5().text_size(BODY).child(hint)),
+                        .child(
+                            floating(cx)
+                                .px_3()
+                                .py_1p5()
+                                .text_size(BODY)
+                                .child(text!(hint)),
+                        ),
                 )
             })
     }
