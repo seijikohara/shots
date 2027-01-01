@@ -10,7 +10,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, size,
+    px, size, text,
 };
 use shots_macos::{has_screen_access, open_screen_access_settings, request_screen_access};
 
@@ -79,7 +79,7 @@ impl Permission {
 impl Render for Permission {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let steps = STEPS.iter().zip(1..).map(|(step, number)| {
+        let steps = STEPS.iter().zip(1_usize..).map(|(step, number)| {
             div()
                 .flex()
                 .gap_2()
@@ -88,9 +88,15 @@ impl Render for Permission {
                         .w(px(14.))
                         .flex_none()
                         .text_color(theme.muted_foreground)
+                        // VoiceOver reads the steps in their order without the number.
                         .child(format!("{number}.")),
                 )
-                .child(div().flex_1().min_w_0().child(*step))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(text!(id = ("step", number), *step)),
+                )
         });
         window_root(theme)
             .track_focus(&self.focus)
@@ -104,12 +110,12 @@ impl Render for Permission {
                 div()
                     .text_size(TITLE)
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("Shots needs access to the screen"),
+                    .child(text!("Shots needs access to the screen")),
             )
-            .child(div().text_color(theme.muted_foreground).child(
+            .child(div().text_color(theme.muted_foreground).child(text!(
                 "macOS asks for this permission before an app can take a picture of the screen. \
-                 Shots has no network functions, so your screenshots stay on this Mac.",
-            ))
+                 Shots has no network functions, so your screenshots stay on this Mac."
+            )))
             .child(div().flex().flex_col().gap_1p5().children(steps))
             .child(div().flex_1())
             .child(

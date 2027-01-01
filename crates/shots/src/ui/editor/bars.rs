@@ -1,10 +1,10 @@
 //! The controls around the image.
 
-use std::rc::Rc;
+use std::{panic::Location, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Axis, ClickEvent, Context, Div, Hsla, IntoElement, Keystroke, MouseButton,
-    Role, SharedString, Window,
+    AnyElement, App, Axis, ClickEvent, Context, Div, ElementId, Hsla, IntoElement, Keystroke,
+    MouseButton, Role, SharedString, Text, Window,
     base::{Radio, RadioGroup},
     canvas,
     component::{
@@ -17,7 +17,7 @@ use gpui_kit::{
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
-    px,
+    px, text,
 };
 use shots_document::{
     Annotation, AnnotationId, Color, Fill, Method, Rect, Shape, Stamp, Style, Tool,
@@ -148,7 +148,7 @@ impl Render for DragPreview {
             .px_2p5()
             .py_1()
             .text_size(BODY)
-            .child("Drop the image in another app")
+            .child(text!("Drop the image in another app"))
     }
 }
 
@@ -627,11 +627,11 @@ impl Editor {
     }
 
     pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let percent = (self.relative_zoom() * 100.).round();
+        let zoom = format!("{}%", (self.relative_zoom() * 100.).round());
         let selection = (!self.selection.is_empty()).then(|| {
             controls()
                 .gap_1p5()
-                .child(count(self.selection.len(), "annotation"))
+                .child(text!(count(self.selection.len(), "annotation")))
                 .child(
                     icon_button("front", IconName::Front)
                         .tooltip_with_action("Bring to front", &BringToFront, Some(EDITOR_CONTEXT))
@@ -669,8 +669,8 @@ impl Editor {
                     .small()
                     .w(px(56.))
                     .font_features(tabular_digits())
-                    .label(format!("{percent}%"))
-                    .accessibility_label("Zoom to fit")
+                    .accessibility_label(format!("Zoom to fit, {zoom}"))
+                    .label(zoom)
                     .tooltip_with_action("Zoom to fit", &ZoomToFit, Some(EDITOR_CONTEXT))
                     .on_click(dispatch(ZoomToFit)),
             )
@@ -689,7 +689,7 @@ impl Editor {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .children(self.notice.clone()),
+                    .children(self.notice.clone().map(|notice| text!(notice))),
             )
             .when_some(selection, StatusBar::right)
             .right(image)
@@ -700,12 +700,14 @@ impl Editor {
     ///
     /// No component of the library starts a drag of a file to another app.
     fn drag_source(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const NAME: &str = "Drag image";
         let editor = cx.weak_entity();
         let (color, hover) = (cx.theme().foreground, cx.theme().accent);
         div()
             .id("drag-image")
             .role(Role::Button)
-            .aria_label("Drag the image to another app")
+            .aria_label(NAME)
+            .aria_description("Drag the image to another app")
             .flex()
             .flex_none()
             .items_center()
@@ -717,7 +719,7 @@ impl Editor {
             .cursor_grab()
             .hover(move |style| style.bg(hover))
             .child(Icon::new(IconName::Grip).small())
-            .child("Drag image")
+            .child(NAME)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -893,7 +895,13 @@ fn swatch(
         })
 }
 
+/// Creates the text with the size of an area.
+///
+/// The place of the call identifies the text for VoiceOver, because a window can
+/// show two sizes.
+#[track_caller]
 fn pixel_size(area: Rect) -> impl IntoElement + use<> {
+    let id = ElementId::CodeLocation(*Location::caller());
     let text: SharedString = format!(
         "{} × {} px",
         area.size.width.round(),
@@ -903,7 +911,7 @@ fn pixel_size(area: Rect) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .font_features(tabular_digits())
-        .child(text)
+        .child(Text::new(id, text))
 }
 
 const fn stamp_name(stamp: Stamp) -> &'static str {
